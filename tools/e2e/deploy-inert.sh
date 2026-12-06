@@ -59,6 +59,8 @@ start -lazy
 kill "$NODE" && wait "$NODE" 2>/dev/null || true
 NODE=""
 rm -rf "$S/data/db" "$S/data/wal"
+# A fresh chain from the edited genesis: the validator must not refuse to sign heights it signed before.
+printf '{"height":"0","round":"0","step":0}\n' >"$S/data/secrets/priv_validator_state.json"
 python3 - "$S/genesis.json" "$APP" <<'EOF'
 import json, sys
 p, approver = sys.argv[1], sys.argv[2]
