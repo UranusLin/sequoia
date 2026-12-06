@@ -1,7 +1,10 @@
 // Decoding and checking of the pqid message a realm's Digest helper returns.
 // The site never builds this format: it fetches the bytes with vm/qeval, then,
 // like tools/pqsign, decodes them and refuses to sign unless every field is
-// what the user asked for. The nonce is the only field taken unchecked.
+// what the user asked for. Nonce and epoch are the only fields taken unchecked.
+//
+//   msg = lp(chain ID) || lp(pqid path) || lp(action) || lp(caller realm) || lp(ID)
+//      || u64be(epoch) || SHA-256(current pk) || u64be(nonce) || u64be(deadline) || lp(payload)
 import { fromUtf8, equalBytes } from './bytes';
 
 export type PqidMessage = {
@@ -10,6 +13,10 @@ export type PqidMessage = {
   action: string;
   caller: string;
   id: string;
+  /** The identity's rotation counter (0 for bind and register). */
+  epoch: bigint;
+  /** SHA-256 of the identity's current public key (of the new key for bind and register). */
+  keyHash: Uint8Array;
   nonce: bigint;
   deadline: bigint;
   payload: Uint8Array;
@@ -17,7 +24,7 @@ export type PqidMessage = {
   fields: { name: string; start: number; end: number; lenPrefix: boolean }[];
 };
 
-export const PQID_CONTEXT = 'pqid/v2';
+export const PQID_CONTEXT = 'pqid/v3';
 
 export function parseMessage(b: Uint8Array): PqidMessage {
   let off = 0;
@@ -44,11 +51,28 @@ export function parseMessage(b: Uint8Array): PqidMessage {
   const action = fromUtf8(lp('action'));
   const caller = fromUtf8(lp('caller realm'));
   const id = fromUtf8(lp('identity'));
+  const epoch = u64('epoch');
+  if (off + 32 > b.length) throw new Error('message ends inside the key ID');
+  fields.push({ name: 'key', start: off, end: off + 32, lenPrefix: false });
+  const keyHash = b.slice(off, off + 32);
+  off += 32;
   const nonce = u64('nonce');
   const deadline = u64('deadline');
   const payload = lp('payload');
   if (off !== b.length) throw new Error(`${b.length - off} trailing bytes after the payload`);
-  return { chainId, pqidPath, action, caller, id, nonce, deadline, payload: payload.slice(), fields };
+  return {
+    chainId,
+    pqidPath,
+    action,
+    caller,
+    id,
+    epoch,
+    keyHash,
+    nonce,
+    deadline,
+    payload: payload.slice(),
+    fields,
+  };
 }
 
 export type Expect = {
@@ -59,6 +83,8 @@ export type Expect = {
   id: string;
   deadline: number;
   payload: Uint8Array;
+  /** SHA-256 of the key that will sign: the message must name it (pqid v3). */
+  keyHash: Uint8Array;
 };
 
 /** Returns a list of mismatches; empty means the message is what was asked for. */
@@ -74,6 +100,8 @@ export function checkMessage(m: PqidMessage, want: Expect): string[] {
   cmp('caller realm', m.caller, want.caller);
   cmp('identity', m.id, want.id);
   cmp('deadline', m.deadline.toString(), String(want.deadline));
+  if (!equalBytes(m.keyHash, want.keyHash))
+    bad.push('key: the message names another key than the one about to sign');
   if (!equalBytes(m.payload, want.payload)) {
     bad.push(
       `payload: realm returned ${JSON.stringify(fromUtf8(m.payload))}, expected ${JSON.stringify(fromUtf8(want.payload))}`,

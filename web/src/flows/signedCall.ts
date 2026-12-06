@@ -2,6 +2,7 @@
 // for the exact bytes (vm/qeval), decode them, refuse unless every field is
 // what the user asked for, sign in the worker, then hand the arguments to the
 // relayer. The secret key never leaves the browser.
+import { sha256 } from '@noble/hashes/sha2.js';
 import { fromB64, toB64, utf8 } from '../lib/bytes';
 import { checkMessage, goString, keyPayload, parseMessage, type PqidMessage } from '../lib/message';
 import { standaloneId, PARAM_128S } from '../lib/ids';
@@ -62,6 +63,7 @@ export async function signedCall(
     id: spec.id,
     deadline: spec.deadline,
     payload: spec.payload,
+    keyHash: sha256(signer.pk),
   });
   if (bad.length) throw new ChainError(`refused to sign: ${bad.join('; ')}`);
   onStep('sign', message);

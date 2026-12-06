@@ -270,7 +270,7 @@ function wotsPkFromSig(h: Hasher, sig: Uint8Array, msg: Uint8Array, adrs: Adrs) 
 
 /**
  * Verifies an SLH-DSA-SHA2-128s signature with the pure interface (Algorithm 24)
- * and returns the full trace. ctx is the context string ("pqid/v2" for pqid).
+ * and returns the full trace. ctx is the context string ("pqid/v3" for pqid).
  */
 export function traceVerify(pk: Uint8Array, msg: Uint8Array, sig: Uint8Array, ctx: Uint8Array): Trace {
   if (ctx.length > 255) return { ok: false, error: 'context longer than 255 bytes' };

@@ -685,6 +685,12 @@ details[open] > summary::before {
 .seg-identity {
   background: repeating-linear-gradient(90deg, var(--ring-late) 0 3px, var(--ring-early) 3px 6px);
 }
+.seg-epoch {
+  background: var(--ink-muted);
+}
+.seg-key {
+  background: repeating-linear-gradient(45deg, var(--paper-deep) 0 3px, var(--ring-late) 3px 6px);
+}
 .seg-nonce {
   background: var(--ink);
 }
@@ -721,6 +727,7 @@ details[open] > summary::before {
 }
 .fields .enc {
   display: block;
+  white-space: nowrap;
   color: var(--ink-muted);
   font-size: 0.62rem;
 }

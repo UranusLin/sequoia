@@ -11,7 +11,7 @@ const lpUtf8 = (s: string) => {
 };
 
 /**
- * Standalone ID of a key: "pq1" + hex(SHA-256(lp("sequoia/id") || lp(param) || pk)[:20]).
+ * Standalone ID of a key (pqid v3): "pq1" + hex(SHA-256(lp("sequoia/id") || lp(param) || pk)), 64 hex digits.
  * Used for display before the key is registered; the flows check it against the
  * identity field of the message the realm returns.
  */
@@ -21,10 +21,14 @@ export function standaloneId(param: string, pk: Uint8Array): string {
   const buf = new Uint8Array(a.length + b.length);
   buf.set(a);
   buf.set(b, a.length);
-  return 'pq1' + toHex(sha256(buf).subarray(0, 20));
+  return 'pq1' + toHex(sha256(buf));
 }
 
 /** pqid.KeyID: first 8 bytes of SHA-256(pk), hex. Display only. */
 export const keyId = (pk: Uint8Array): string => toHex(sha256(pk).subarray(0, 8));
 
 export const PARAM_128S = 'SLH-DSA-SHA2-128s';
+
+/** pqid.ShortID: how Render pages print an ID. */
+export const shortId = (id: string): string =>
+  id.length <= 16 ? id : `${id.slice(0, 10)}...${id.slice(-4)}`;

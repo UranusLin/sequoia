@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import fixtures from '../fixtures/realm-fixtures.json';
 import { fromB64, utf8 } from '../lib/bytes';
+import { PQID_CONTEXT } from '../lib/message';
 import { traceVerify } from '../crypto/slhTrace';
 import { CrossSection } from '../components/CrossSection';
 import { TraceLegend } from '../components/TraceLegend';
@@ -10,7 +11,7 @@ const key = fixtures.keys.k4;
 
 export function Hero() {
   const trace = useMemo(
-    () => traceVerify(fromB64(key.pk), fromB64(fx.msg), fromB64(fx.sig), utf8('pqid/v2')),
+    () => traceVerify(fromB64(key.pk), fromB64(fx.msg), fromB64(fx.sig), utf8(PQID_CONTEXT)),
     [],
   );
   return (

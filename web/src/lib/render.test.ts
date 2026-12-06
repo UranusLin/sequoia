@@ -7,10 +7,10 @@ describe('parseBoard', () => {
       '# pqboard',
       '| height | author | key ID | text |',
       '|---|---|---|---|',
-      '| 35 | [pq1abc](/r/slhgno/pqid:pq1abc) | `0011223344556677` | a \\| b &lt;i&gt; |',
+      '| 35 | [pq1abcdef0...cdef](/r/slhgno/pqid:pq1abcdef0123cdef) | `0011223344556677` | a \\| b &lt;i&gt; |',
     ].join('\n');
     expect(parseBoard(md)).toEqual([
-      { height: 35, id: 'pq1abc', key: '0011223344556677', text: 'a | b <i>' },
+      { height: 35, id: 'pq1abcdef0123cdef', key: '0011223344556677', text: 'a | b <i>' },
     ]);
   });
 });

@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { slh_dsa_sha2_128s } from '@noble/post-quantum/slh-dsa.js';
 import fixtures from '../fixtures/realm-fixtures.json';
 import { fromB64, utf8 } from '../lib/bytes';
+import { PQID_CONTEXT } from '../lib/message';
 import { P, firstDivergence, regionOf, traceVerify, type Trace } from './slhTrace';
 
-const ctx = utf8('pqid/v2');
+const ctx = utf8(PQID_CONTEXT);
 const fx = fixtures.sigs['pqboard/k4_p0'];
 const pk = fromB64(fixtures.keys[fx.key as 'k4'].pk);
 const msg = fromB64(fx.msg);
@@ -46,7 +47,7 @@ describe('traceVerify', () => {
   });
 
   it('rejects wrong context, message and lengths', () => {
-    expect(okTrace(traceVerify(pk, msg, sig, utf8('pqid/v1'))).valid).toBe(false);
+    expect(okTrace(traceVerify(pk, msg, sig, utf8('pqid/v2'))).valid).toBe(false);
     expect(okTrace(traceVerify(pk, flip(msg, 3), sig, ctx)).valid).toBe(false);
     expect(traceVerify(pk, msg, sig.subarray(1), ctx).ok).toBe(false);
     expect(traceVerify(pk.subarray(1), msg, sig, ctx).ok).toBe(false);

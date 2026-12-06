@@ -15,7 +15,7 @@ pnpm test           # vitest: trace, messages, mock flows, keystore, RPC client,
 pnpm lint           # eslint + prettier --check
 pnpm build          # static output in web/dist (relative paths, can be served from any directory)
 pnpm screenshots    # after build: Playwright Chromium, writes web/screenshots/*.png at 1440x900 and 390x844
-pnpm fixtures       # re-extract web/src/fixtures/realm-fixtures.json from r/*/fixtures_test.gno
+pnpm fixtures       # re-extract web/src/fixtures/realm-fixtures.json from r/*/fixtures_test.gno at git HEAD
 ```
 
 `pnpm screenshots` starts `vite preview` on 127.0.0.1:5289, drives the board flow, the verify plate with a
@@ -53,7 +53,7 @@ Copy `web/.env.example` to `web/.env.local`. Variables are read at build time (`
 Real in every mode:
 
 - **Keys and signatures.** Keys are generated and messages signed with `@noble/post-quantum`
-  (`slh_dsa_sha2_128s`, context `pqid/v2`) in a worker. The secret key is never sent anywhere.
+  (`slh_dsa_sha2_128s`, context `pqid/v3`) in a worker. The secret key is never sent anywhere.
 - **The cross-section is driven by a real per-layer trace.** `traceVerify` walks the FIPS 205 structure
   with SHA-256 (`@noble/hashes`): H_msg, the 14 FORS trees, the 7 XMSS layers (WOTS+ chains and Merkle
   paths), and the root comparison. Each ring's state, width (hashes that layer took) and outline (bytes of
@@ -63,16 +63,19 @@ Real in every mode:
 - **Verification on the Verify plate** runs twice, through the trace and through noble; both verdicts are
   shown.
 - **The message checks.** The site never builds the pqid message. It asks the realm's Digest helper with
-  `vm/qeval`, decodes the bytes and refuses to sign unless chain, pqid path, action, caller realm, identity,
-  deadline and the exact payload are what the user asked for. The nonce is the only field taken unchecked.
-  A test shows a node that lies about the payload gets no signature.
+  `vm/qeval`, decodes the bytes (pqid v3: `lp(chain) lp(pqid) lp(action) lp(caller) lp(ID) u64(epoch)
+  SHA-256(current pk) u64(nonce) u64(deadline) lp(payload)`) and refuses to sign unless chain, pqid path,
+  action, caller realm, identity, the key (SHA-256 of the key about to sign), deadline and the exact payload
+  are what the user asked for. Nonce and epoch are the only fields taken unchecked. Tests show that a node
+  that lies about the payload, or names another key, gets no signature.
 
 Preview only (no `VITE_GNO_RPC_URL`):
 
 - `MockChain` simulates the realms in memory: identities, per-realm nonces, deadlines, the board cooldown,
   vault balances, notary records, councils and the pqconfig admin. It really verifies each signature with
   noble against the message it encodes itself. That encoder is the only one in the site and it is pinned
-  byte for byte to `fixturegen`'s messages (`pqboard/k4_register`, `pqboard/k4_p0`) in the tests.
+  byte for byte to `fixturegen`'s messages (`pqboard/k4_register`, `pqboard/k4_p0`) in the tests. It
+  enforces pqid's 28,800-block deadline window. It never rotates, so the epoch is always 0.
 - Every preview result says so: the masthead states "Offline preview", each receipt carries "recorded, not
   measured", the transaction hash is a local SHA-256 digest, and the gas shown is the figure
   `docs/e2e-gnodev.md` records for that call, not a measurement.
@@ -100,6 +103,13 @@ SLH-DSA verification says which layer was wrong. So the site shows divergence tw
 Playwright Chromium (headless, Apple Silicon), in the worker: keygen about 310 ms, one 128s signature about
 2.3 s. Node 26 on the same machine: keygen 148 ms, sign 1.04 s, noble verify 2 ms. The trace (about 2,100
 SHA-256 calls) runs on the main thread in a few milliseconds.
+
+## Keeping in step with the realms
+
+The site follows pqid v3 (commit `9cdae7f`). If the message format, the context string or the ID derivation
+changes again, update `src/lib/message.ts` (parser and `PQID_CONTEXT`), `src/lib/ids.ts`, the encoder in
+`src/chain/mock.ts`, then run `pnpm fixtures` and `pnpm test`: the fixture tests fail until all of them agree
+with `tools/fixturegen`.
 
 ## Known gaps
 

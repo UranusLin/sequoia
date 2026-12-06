@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { sha256 } from '@noble/hashes/sha2.js';
 import fixtures from '../fixtures/realm-fixtures.json';
 import { fromB64, utf8 } from './bytes';
 import { checkMessage, keyPayload, parseMessage } from './message';
@@ -15,6 +16,8 @@ describe('parseMessage', () => {
     expect(m.action).toBe('authorize');
     expect(m.caller).toBe('gno.land/r/slhgno/pqboard');
     expect(m.id).toBe(k4.id);
+    expect(m.epoch).toBe(0n);
+    expect(m.keyHash).toEqual(sha256(fromB64(k4.pk)));
     expect(m.nonce).toBe(0n);
     expect(new TextDecoder().decode(m.payload).startsWith('post|')).toBe(true);
     expect(m.fields.map((f) => f.name)).toEqual([
@@ -23,6 +26,8 @@ describe('parseMessage', () => {
       'action',
       'caller realm',
       'identity',
+      'epoch',
+      'key',
       'nonce',
       'deadline',
       'payload',
@@ -53,12 +58,16 @@ describe('parseMessage', () => {
       id: m.id,
       deadline: Number(m.deadline),
       payload: m.payload,
+      keyHash: sha256(fromB64(k4.pk)),
     };
     expect(checkMessage(m, want)).toEqual([]);
     expect(checkMessage(m, { ...want, payload: utf8('post|other') })).toHaveLength(1);
     expect(checkMessage(m, { ...want, chainId: 'test5', caller: 'gno.land/r/x', deadline: 1 })).toHaveLength(
       3,
     );
+    expect(checkMessage(m, { ...want, keyHash: new Uint8Array(32) })).toEqual([
+      'key: the message names another key than the one about to sign',
+    ]);
   });
 });
 
@@ -67,4 +76,5 @@ describe('ids', () => {
     for (const k of Object.values(fixtures.keys)) expect(standaloneId(k.param, fromB64(k.pk))).toBe(k.id);
   });
   it('key ID is 16 hex digits', () => expect(keyId(fromB64(k4.pk))).toMatch(/^[0-9a-f]{16}$/));
+  it('standalone IDs are pq1 + 64 hex digits (pqid v3)', () => expect(k4.id).toMatch(/^pq1[0-9a-f]{64}$/));
 });

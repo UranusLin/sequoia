@@ -1,6 +1,6 @@
 import fixtures from '../fixtures/realm-fixtures.json';
 import { fromB64, fromUtf8, toHex } from '../lib/bytes';
-import { parseMessage } from '../lib/message';
+import { parseMessage, PQID_CONTEXT } from '../lib/message';
 import { Code, Fig, Note, Plate } from '../components/ui';
 import { authorizeSignature } from '../content/snippet';
 
@@ -13,6 +13,8 @@ const explain: Record<string, string> = {
   action: 'Fixed by the function called: authorize, register, rotate…',
   'caller realm': 'Taken from the call stack, never from an argument.',
   identity: 'pq1… for a standalone key, g1… for an address.',
+  epoch: 'Rotations so far: a signature made before a rotation never verifies after it.',
+  key: 'SHA-256 of the current public key, fixed 32 bytes.',
   nonce: "This identity's next nonce in this realm.",
   deadline: 'Last block height at which it is accepted.',
   payload: 'What the realm says is being authorised.',
@@ -22,6 +24,10 @@ function value(name: string): string {
   switch (name) {
     case 'nonce':
       return msg.nonce.toString();
+    case 'epoch':
+      return msg.epoch.toString();
+    case 'key':
+      return toHex(msg.keyHash);
     case 'deadline':
       return msg.deadline.toString();
     case 'payload':
@@ -44,8 +50,8 @@ export function HowItWorks() {
       margin={
         <>
           <Note label="Context string">
-            Every pqid signature uses the SLH-DSA context <code>pqid/v2</code>. The same key signing anything
-            else produces a signature that never verifies here.
+            Every pqid signature uses the SLH-DSA context <code>{PQID_CONTEXT}</code>. The same key signing
+            anything else produces a signature that never verifies here.
           </Note>
           <Note label="Nonces">
             One counter per identity per calling realm. A signature prepared for the board is not spent by a
@@ -106,7 +112,11 @@ export function HowItWorks() {
                 <td className="mono small">
                   {f.start}–{f.end - 1}
                   <span className="enc">
-                    {f.lenPrefix ? `lp · ${toHex(bytes.subarray(f.start, f.start + 4))}` : 'u64be'}
+                    {f.lenPrefix
+                      ? `lp · ${toHex(bytes.subarray(f.start, f.start + 4))}`
+                      : f.name === 'key'
+                        ? '32 bytes'
+                        : 'u64be'}
                   </span>
                 </td>
                 <td className="mono wrap">{value(f.name) || <span className="muted">(empty)</span>}</td>

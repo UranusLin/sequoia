@@ -1,7 +1,9 @@
 // Copies a few signed fixtures from the realms' generated test files
-// (tools/fixturegen, CIRCL, context "pqid/v2", chain ID "dev") into
-// src/fixtures/realm-fixtures.json. Run from web/: pnpm fixtures
-import { readFileSync, writeFileSync } from 'node:fs';
+// (tools/fixturegen, CIRCL, chain ID "dev") into src/fixtures/realm-fixtures.json.
+// Reads the committed files (git HEAD), so a mutant that tools/mutants.sh has
+// applied to the working tree is never picked up. Run from web/: pnpm fixtures
+import { writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -16,9 +18,13 @@ const wanted = {
   pqconfig: ['k4_accept0'],
 };
 
-const out = { source: 'r/*/fixtures_test.gno (tools/fixturegen)', keys: {}, sigs: {} };
+const commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+const out = { source: `r/*/fixtures_test.gno at ${commit} (tools/fixturegen)`, keys: {}, sigs: {} };
 for (const [realm, names] of Object.entries(wanted)) {
-  const src = readFileSync(join(root, 'r', realm, 'fixtures_test.gno'), 'utf8');
+  const src = execFileSync('git', ['show', `HEAD:r/${realm}/fixtures_test.gno`], {
+    cwd: root,
+    encoding: 'utf8',
+  });
   for (const m of src.matchAll(/"(\w+)": \{param: "([^"]+)", pk: "([^"]+)", id: "([^"]+)"\}/g)) {
     out.keys[m[1]] = { param: m[2], pk: m[3], id: m[4] };
   }

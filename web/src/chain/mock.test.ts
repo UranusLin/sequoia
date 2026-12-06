@@ -125,7 +125,7 @@ describe('flows against MockChain', () => {
     expect(evalInt(await chain.eval(R.pqvault, `BalanceOf("${idA}")`))).toBe(4_000_000);
     await expect(
       signedCall(chain, R, withdrawSpec(R, idA, to, 1, await deadlineFromNow(chain)), b),
-    ).rejects.toThrow(/invalid signature/);
+    ).rejects.toThrow(/refused to sign: key/); // b's key is not the identity's key: refused before signing
 
     const hash = 'ab'.repeat(32);
     await signedCall(

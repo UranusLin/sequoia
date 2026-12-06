@@ -8,7 +8,7 @@ import { slh_dsa_sha2_128s } from '@noble/post-quantum/slh-dsa.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { fromB64, toB64, toHex, utf8 } from '../lib/bytes';
 import { PQID_CONTEXT, keyPayload } from '../lib/message';
-import { keyId, standaloneId, PARAM_128S } from '../lib/ids';
+import { keyId, shortId, standaloneId, PARAM_128S } from '../lib/ids';
 import { defaultRealms, type Realms } from './config';
 import { ChainError, type ChainClient, type RelayResult, type TxStatus } from './types';
 
@@ -30,6 +30,7 @@ type Identity = {
   param: string;
   pk: Uint8Array;
   status: 'active' | 'revoked';
+  epoch: bigint; // rotations so far; the preview never rotates
   registryNonce: bigint;
   realmNonces: Map<string, bigint>;
 };
@@ -42,6 +43,7 @@ type Proposal = { council: number; text: string; approvals: Map<string, string>;
 type Value = string | number;
 
 const COOLDOWN = 10;
+const MAX_DEADLINE_WINDOW = 28_800; // pqid.MaxDeadlineWindow
 const ADDR = /^g1[02-9ac-hj-np-z]{38}$/;
 
 function encodeMessage(
@@ -50,6 +52,8 @@ function encodeMessage(
   action: string,
   caller: string,
   id: string,
+  epoch: bigint,
+  keyHash: Uint8Array,
   nonce: bigint,
   deadline: bigint,
   payload: Uint8Array,
@@ -70,6 +74,8 @@ function encodeMessage(
   lp(utf8(action));
   lp(utf8(caller));
   lp(utf8(id));
+  u64(epoch);
+  parts.push(keyHash);
   u64(nonce);
   u64(deadline);
   lp(payload);
@@ -180,7 +186,10 @@ export class MockChain implements ChainClient {
     if (realm === r.pqboard) {
       const rows = [...this.posts]
         .reverse()
-        .map((p) => `| ${p.height} | [${p.id}](/r/pqid:${p.id}) | \`${p.key}\` | ${escapeCell(p.text)} |`);
+        .map(
+          (p) =>
+            `| ${p.height} | [${shortId(p.id)}](/r/slhgno/pqid:${p.id}) | \`${p.key}\` | ${escapeCell(p.text)} |`,
+        );
       return `# pqboard: posts signed with post-quantum keys\n\n${rows.length ? '| height | author | key ID | text |\n|---|---|---|---|\n' + rows.join('\n') : 'No posts here.'}\n`;
     }
     if (realm === r.pqid && path.startsWith(':')) {
@@ -215,7 +224,7 @@ export class MockChain implements ChainClient {
         this.checkDeadline(deadline);
         const id = standaloneId(param, pk);
         if (this.ids.has(id)) throw new ChainError(`pqid: ${id} already exists`);
-        return q(this.msg('register', '', id, 0n, deadline, keyPayload(param, pk)));
+        return q(this.msg('register', '', id, 0n, sha256(pk), 0n, deadline, keyPayload(param, pk)));
       }
       case `${r.pqid}.DigestAuthorize`:
         return q(this.digestAuthorize(str(args[0]), str(args[1]), int(args[2]), str(args[3])));
@@ -291,11 +300,20 @@ export class MockChain implements ChainClient {
             '',
             id,
             0n,
+            sha256(pk),
+            0n,
             BigInt(deadline),
             keyPayload(param, pk),
           );
           this.verify(pk, m, sig, 'pqid: invalid proof of possession');
-          this.ids.set(id, { param, pk, status: 'active', registryNonce: 0n, realmNonces: new Map() });
+          this.ids.set(id, {
+            param,
+            pk,
+            status: 'active',
+            epoch: 0n,
+            registryNonce: 0n,
+            realmNonces: new Map(),
+          });
           break;
         }
         case `${r.pqboard}.Post`: {
@@ -427,12 +445,25 @@ export class MockChain implements ChainClient {
     action: string,
     caller: string,
     id: string,
+    epoch: bigint,
+    keyHash: Uint8Array,
     nonce: bigint,
     deadline: number,
     payload: Uint8Array,
   ) {
     return toB64(
-      encodeMessage(this.chainId, this.realms.pqid, action, caller, id, nonce, BigInt(deadline), payload),
+      encodeMessage(
+        this.chainId,
+        this.realms.pqid,
+        action,
+        caller,
+        id,
+        epoch,
+        keyHash,
+        nonce,
+        BigInt(deadline),
+        payload,
+      ),
     );
   }
 
@@ -440,7 +471,16 @@ export class MockChain implements ChainClient {
     if (utf8(payload).length > 1024) throw new ChainError('pqid: payload longer than 1024 bytes');
     const rec = this.mustActive(id);
     this.checkDeadline(deadline);
-    return this.msg('authorize', caller, id, rec.realmNonces.get(caller) ?? 0n, deadline, utf8(payload));
+    return this.msg(
+      'authorize',
+      caller,
+      id,
+      rec.epoch,
+      sha256(rec.pk),
+      rec.realmNonces.get(caller) ?? 0n,
+      deadline,
+      utf8(payload),
+    );
   }
 
   private authorize(caller: string, id: string, deadline: number, payload: string, sigB64: string): string {
@@ -453,6 +493,8 @@ export class MockChain implements ChainClient {
       'authorize',
       caller,
       id,
+      rec.epoch,
+      sha256(rec.pk),
       nonce,
       BigInt(deadline),
       utf8(payload),
@@ -482,6 +524,9 @@ export class MockChain implements ChainClient {
   private checkDeadline(deadline: number) {
     if (deadline < this.h)
       throw new ChainError(`pqid: signature expired (deadline ${deadline}, height ${this.h})`);
+    if (deadline - this.h > MAX_DEADLINE_WINDOW) {
+      throw new ChainError(`pqid: deadline more than ${MAX_DEADLINE_WINDOW} blocks after height ${this.h}`);
+    }
   }
 
   private mustActive(id: string): Identity {

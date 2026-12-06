@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import fixtures from '../fixtures/realm-fixtures.json';
 import { decodeAuto, toB64, utf8 } from '../lib/bytes';
+import { PQID_CONTEXT } from '../lib/message';
 import { P, traceVerify, type Trace } from '../crypto/slhTrace';
 import { verify as nobleVerify } from '../crypto/slh';
 import { CrossSection } from '../components/CrossSection';
@@ -36,7 +37,7 @@ function decode(inp: Inputs) {
 type Ref = { pk: string; msg: string; ctx: string; msgIsText: boolean; trace: Trace };
 
 export function Verify() {
-  const [inp, setInp] = useState<Inputs>({ pk: '', msg: '', sig: '', ctx: 'pqid/v2', msgIsText: false });
+  const [inp, setInp] = useState<Inputs>({ pk: '', msg: '', sig: '', ctx: PQID_CONTEXT, msgIsText: false });
   const [ref, setRef] = useState<Ref | null>(null);
   const [res, setRes] = useState<{ trace: Trace; noble: boolean; enc: string } | { error: string } | null>(
     null,
@@ -66,7 +67,7 @@ export function Verify() {
   function load(name: Fx) {
     const f = fixtures.sigs[name];
     const k = fixtures.keys[f.key as keyof typeof fixtures.keys];
-    const next = { pk: k.pk, msg: f.msg, sig: f.sig, ctx: 'pqid/v2', msgIsText: false };
+    const next = { pk: k.pk, msg: f.msg, sig: f.sig, ctx: PQID_CONTEXT, msgIsText: false };
     setInp(next);
     run(next);
   }
