@@ -203,6 +203,11 @@ func TestAcrossAddresses(cur realm, t *testing.T) {
 	Authorize(cross(cur), bob, "hello", sigOf(t, "bob_auth_0"))
 	uassert.Equal(t, uint64(1), NonceOf(bob))
 	uassert.Equal(t, uint64(0), NonceOf(carol))
+
+	page := Render(string(bob))
+	for _, want := range []string{"| status | active |", "| next nonce | 1 |", "| authorizations | 1 |", KeyID(k2), appX} {
+		uassert.True(t, strings.Contains(page, want), "address page lacks "+want)
+	}
 }
 
 // TestSHA2128f binds a 128f key and uses it once.
@@ -279,7 +284,20 @@ func TestRender(t *testing.T) {
 	for _, s := range []string{"## Totals", "## Recent activity", "## Signed message format", "`pqid/v1`", pqidPath} {
 		uassert.True(t, strings.Contains(home, s), "home page lacks "+s)
 	}
-	page := Render(string(bob))
-	uassert.True(t, strings.Contains(page, "| status | active |"), page)
 	uassert.True(t, strings.Contains(Render(string(mallory)), "No post-quantum key"))
+}
+
+// TestChainIDIsSigned checks that the chain ID in the message is the live
+// one: under chain ID "other-chain" the realm encodes exactly the message
+// of the alice_bind_wrong_chain fixture (which "dev" rejects above).
+func TestChainIDIsSigned(t *testing.T) {
+	param, k1 := keyOf(t, "k1")
+	ctx := testing.GetContext()
+	ctx.ChainID = "other-chain"
+	testing.SetContext(ctx)
+	got := encodeB64(encodeMessage(ActionBind, "", alice, 0, keyPayload(param, k1)))
+	ctx.ChainID = "dev"
+	testing.SetContext(ctx)
+	expectDigest(t, got, "alice_bind_wrong_chain")
+	expectDigest(t, encodeB64(encodeMessage(ActionBind, "", alice, 0, keyPayload(param, k1))), "alice_bind")
 }
