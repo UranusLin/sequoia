@@ -39,6 +39,13 @@ type Result struct {
 	UgnotSpent int64 `json:"ugnotSpent"`
 }
 
+// ErrNotBroadcast is wrapped by every Submit error that happened before the
+// transaction was handed to the node for broadcast (building, signing, the
+// simulation RPC): the call certainly did not happen and may be retried. Any
+// other Submit error means the outcome is unknown: the transaction may have
+// been broadcast and may still land.
+var ErrNotBroadcast = errors.New("not broadcast")
+
 // Call is one MsgCall to send.
 type Call struct {
 	Path, Func string
@@ -167,11 +174,11 @@ func (g *Chain) Submit(_ context.Context, c Call, simulate bool) (Result, error)
 	msg := vm.MsgCall{Caller: g.addr, Send: c.Send, PkgPath: c.Path, Func: c.Func, Args: c.Args, MaxDeposit: g.maxDeposit}
 	tx, err := gnoclient.NewCallTx(gnoclient.BaseTxCfg{GasFee: g.gasFee, GasWanted: c.GasWanted}, msg)
 	if err != nil {
-		return Result{}, fmt.Errorf("building tx: %v", err)
+		return Result{}, fmt.Errorf("building tx: %v (%w)", err, ErrNotBroadcast)
 	}
 	signed, err := g.client.SignTx(*tx, 0, 0)
 	if err != nil {
-		return Result{}, fmt.Errorf("signing tx: %v", err)
+		return Result{}, fmt.Errorf("signing tx: %v (%w)", err, ErrNotBroadcast)
 	}
 
 	if simulate {
@@ -186,7 +193,7 @@ func (g *Chain) Submit(_ context.Context, c Call, simulate bool) (Result, error)
 		}
 		dr, err := g.client.SimulateResult(&sim)
 		if err != nil {
-			return Result{}, fmt.Errorf("simulation: %v", err)
+			return Result{}, fmt.Errorf("simulation: %v (%w)", err, ErrNotBroadcast)
 		}
 		if dr.IsErr() {
 			return Result{GasUsed: dr.GasUsed, Error: ChainError(dr.Error, dr.Log)}, nil
@@ -264,4 +271,32 @@ func QEvalString(raw string) (string, error) {
 		return "", fmt.Errorf("unexpected qeval result %.80q", s)
 	}
 	return strconv.Unquote(m[1])
+}
+
+// Reader is a read-only node client: qeval, no key. The funder's
+// reconcile command uses it.
+type Reader struct{ client *gnoclient.Client }
+
+func NewReader(rpcURL string) (*Reader, error) {
+	rpc, err := rpcclient.NewHTTPClient(rpcURL, rpcclient.WithRequestTimeout(30*time.Second))
+	if err != nil {
+		return nil, err
+	}
+	return &Reader{client: &gnoclient.Client{RPCClient: rpc}}, nil
+}
+
+func (r *Reader) QEval(pkgPath, expr string) (string, error) {
+	s, _, err := r.client.QEval(pkgPath, expr)
+	return s, err
+}
+
+var reQevalInt = regexp.MustCompile(`^\((-?[0-9]+) int(64)?\)$`)
+
+// QEvalInt64 parses a single integer result of qeval: `(123 int64)`.
+func QEvalInt64(raw string) (int64, error) {
+	m := reQevalInt.FindStringSubmatch(strings.TrimSpace(raw))
+	if m == nil {
+		return 0, fmt.Errorf("unexpected qeval result %.80q", strings.TrimSpace(raw))
+	}
+	return strconv.ParseInt(m[1], 10, 64)
 }

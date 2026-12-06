@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"container/list"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,53 +22,152 @@ type bucket struct {
 	last   time.Time
 }
 
-// RateLimiter is a token-bucket limiter keyed by client (per-IP) plus one
-// global bucket.
+// DefaultMaxKeys bounds how many clients the limiter tracks at once. One
+// entry is about 200 bytes (map slot, list element, bucket), so the default
+// holds the table near 10 MB however many addresses a client rotates through.
+const DefaultMaxKeys = 50_000
+
+// RateLimiter is a token-bucket limiter keyed by client (see ClientKey: an
+// IPv4 address or an IPv6 /64) plus one global bucket.
+//
+// The table of clients is bounded: at most maxKeys entries, kept in
+// least-recently-used order, so when it is full the client not seen for the
+// longest time is forgotten (its bucket starts full again if it returns).
+// Entries whose bucket has refilled are also dropped from the idle end, at
+// most once a minute. Evicting a client only ever gives it back its burst;
+// the global bucket still bounds the total.
+//
+// Callers take the client's token first (AllowKey), do their cheap checks,
+// and only then take a global token (AllowGlobal), so a client that is
+// refused, or that sends garbage, never spends the global bucket.
 type RateLimiter struct {
 	mu                     sync.Mutex
 	now                    Clock
 	perKeyRate, globalRate float64 // tokens per second
 	perKeyBurst            float64
 	globalBurst            float64
-	keys                   map[string]*bucket
+	maxKeys                int
+	keys                   map[string]*list.Element // of *keyEntry
+	lru                    *list.List               // front: least recently used
 	global                 bucket
 	lastSweep              time.Time
+	evicted                uint64
 }
 
-// NewRateLimiter takes rates per minute.
+type keyEntry struct {
+	key string
+	b   bucket
+}
+
+// NewRateLimiter takes rates per minute. It tracks at most DefaultMaxKeys
+// clients; see SetMaxKeys.
 func NewRateLimiter(now Clock, perKeyPerMin float64, perKeyBurst int, globalPerMin float64, globalBurst int) *RateLimiter {
 	t := now()
 	return &RateLimiter{
 		now: now, perKeyRate: perKeyPerMin / 60, globalRate: globalPerMin / 60,
 		perKeyBurst: float64(perKeyBurst), globalBurst: float64(globalBurst),
-		keys:   map[string]*bucket{},
+		maxKeys: DefaultMaxKeys, keys: map[string]*list.Element{}, lru: list.New(),
 		global: bucket{tokens: float64(globalBurst), last: t}, lastSweep: t,
 	}
 }
 
-// Allow takes one token from key's bucket and one from the global bucket.
-// If either is empty it takes nothing and returns how long to wait.
+// SetMaxKeys bounds the number of clients tracked at once (at least 1).
+func (l *RateLimiter) SetMaxKeys(n int) *RateLimiter {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.maxKeys = max(1, n)
+	for l.lru.Len() > l.maxKeys {
+		l.evictOldest()
+	}
+	return l
+}
+
+// Allow takes one token from key's bucket and one from the global bucket,
+// or, if either is empty, nothing, and returns how long to wait.
 func (l *RateLimiter) Allow(key string) (bool, time.Duration) {
+	if ok, wait := l.AllowKey(key); !ok {
+		return false, wait
+	}
+	if ok, wait := l.AllowGlobal(); !ok {
+		l.RefundKey(key)
+		return false, wait
+	}
+	return true, 0
+}
+
+// AllowKey takes one token from key's own bucket, or returns how long to
+// wait. It never touches the global bucket.
+func (l *RateLimiter) AllowKey(key string) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	t := l.now()
 	l.sweep(t)
-	b, ok := l.keys[key]
-	if !ok {
-		b = &bucket{tokens: l.perKeyBurst, last: t}
-		l.keys[key] = b
-	}
+	b := l.entry(key, t)
 	refill(b, t, l.perKeyRate, l.perKeyBurst)
-	refill(&l.global, t, l.globalRate, l.globalBurst)
 	if b.tokens < 1 {
 		return false, wait(b, l.perKeyRate)
 	}
+	b.tokens--
+	return true, 0
+}
+
+// AllowGlobal takes one token from the global bucket, or returns how long
+// to wait.
+func (l *RateLimiter) AllowGlobal() (bool, time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	t := l.now()
+	refill(&l.global, t, l.globalRate, l.globalBurst)
 	if l.global.tokens < 1 {
 		return false, wait(&l.global, l.globalRate)
 	}
-	b.tokens--
 	l.global.tokens--
 	return true, 0
+}
+
+// RefundKey gives key back the token AllowKey took, when the request was
+// then refused by the global bucket: a busy service should not also eat the
+// client's own allowance.
+func (l *RateLimiter) RefundKey(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if e, ok := l.keys[key]; ok {
+		b := &e.Value.(*keyEntry).b
+		b.tokens = math.Min(l.perKeyBurst, b.tokens+1)
+	}
+}
+
+// Tracked is the number of clients in the table, and how many were evicted
+// to keep it under the bound.
+func (l *RateLimiter) Tracked() (n int, evicted uint64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.lru.Len(), l.evicted
+}
+
+// entry returns key's bucket, adding it (and evicting the least recently
+// used client if the table is full) if it is new, and marks it used.
+func (l *RateLimiter) entry(key string, t time.Time) *bucket {
+	if e, ok := l.keys[key]; ok {
+		l.lru.MoveToBack(e)
+		return &e.Value.(*keyEntry).b
+	}
+	for l.lru.Len() >= l.maxKeys {
+		l.evictOldest()
+	}
+	e := l.lru.PushBack(&keyEntry{key: key, b: bucket{tokens: l.perKeyBurst, last: t}})
+	l.keys[key] = e
+	return &e.Value.(*keyEntry).b
+}
+
+func (l *RateLimiter) evictOldest() {
+	e := l.lru.Front()
+	if e == nil {
+		return
+	}
+	l.lru.Remove(e)
+	delete(l.keys, e.Value.(*keyEntry).key)
+	l.evicted++
 }
 
 func refill(b *bucket, t time.Time, rate, burst float64) {
@@ -84,18 +184,24 @@ func wait(b *bucket, rate float64) time.Duration {
 	return time.Duration((1 - b.tokens) / rate * float64(time.Second))
 }
 
-// sweep forgets clients whose bucket is full again, at most once a minute,
-// so the map does not grow with every address ever seen.
+// sweep forgets idle clients whose bucket is full again, at most once a
+// minute. It walks from the least recently used end and stops at the first
+// client that is still short of tokens, so it costs what it removes.
 func (l *RateLimiter) sweep(t time.Time) {
 	if t.Sub(l.lastSweep) < time.Minute {
 		return
 	}
 	l.lastSweep = t
-	for k, b := range l.keys {
-		refill(b, t, l.perKeyRate, l.perKeyBurst)
-		if b.tokens >= l.perKeyBurst {
-			delete(l.keys, k)
+	for e := l.lru.Front(); e != nil; {
+		next := e.Next()
+		k := e.Value.(*keyEntry)
+		refill(&k.b, t, l.perKeyRate, l.perKeyBurst)
+		if k.b.tokens < l.perKeyBurst {
+			break
 		}
+		l.lru.Remove(e)
+		delete(l.keys, k.key)
+		e = next
 	}
 }
 

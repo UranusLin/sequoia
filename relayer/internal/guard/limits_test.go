@@ -1,8 +1,10 @@
 package guard
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -174,5 +176,81 @@ func TestBudgetPersist(t *testing.T) {
 	}
 	if err := NewBudget(c.now, 1, 1).Persist(path, nil); err == nil {
 		t.Fatal("a corrupt state file must stop the start")
+	}
+}
+
+// TestRateLimitTableIsBounded: two million distinct keys (a client rotating
+// source addresses) leave at most the configured number of entries, the
+// least recently used ones are the ones forgotten, and a key that is in use
+// keeps its bucket.
+func TestRateLimitTableIsBounded(t *testing.T) {
+	c := newClock()
+	l := NewRateLimiter(c.now, 6, 3, 1e12, 1<<40).SetMaxKeys(1000)
+	allowN(l, "victim", 3) // empty bucket
+	for i := range 2_000_000 {
+		l.AllowKey(ClientKey(fmt.Sprintf("10.%d.%d.%d", i>>16&255, i>>8&255, i&255)))
+		if i%500 == 0 {
+			l.AllowKey("victim") // stays recently used
+		}
+	}
+	n, evicted := l.Tracked()
+	if n > 1000 || len(l.keys) != n {
+		t.Fatalf("%d entries (map %d), cap 1000", n, len(l.keys))
+	}
+	if evicted < 1_000_000 {
+		t.Fatalf("only %d evictions", evicted)
+	}
+	if ok, _ := l.AllowKey("victim"); ok {
+		t.Fatal("a key in use was evicted and got a fresh burst")
+	}
+}
+
+// TestRateLimitMemoryAtDefaultCap: two million distinct IPv6 sources, the
+// review's figure, held at the default cap.
+func TestRateLimitMemoryAtDefaultCap(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow")
+	}
+	var m0, m1 runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&m0)
+	l := NewRateLimiter(newClock().now, 6, 3, 1e12, 1<<40)
+	for i := range 2_000_000 {
+		l.AllowKey(ClientKey(fmt.Sprintf("2001:db8:%x:%x::1", i>>16, i&0xffff)))
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&m1)
+	n, _ := l.Tracked()
+	heap := int64(m1.HeapAlloc) - int64(m0.HeapAlloc)
+	t.Logf("2,000,000 distinct /64s: %d tracked, heap %.1f MB", n, float64(heap)/1e6)
+	if n != DefaultMaxKeys || heap > 40e6 {
+		t.Fatalf("%d tracked, heap %d bytes", n, heap)
+	}
+	runtime.KeepAlive(l)
+}
+
+func TestRateLimitDefaultCap(t *testing.T) {
+	l := NewRateLimiter(newClock().now, 6, 3, 60, 10)
+	for i := range DefaultMaxKeys + 500 {
+		l.AllowKey(fmt.Sprint(i))
+	}
+	if n, _ := l.Tracked(); n != DefaultMaxKeys {
+		t.Fatalf("%d tracked, want the default cap %d", n, DefaultMaxKeys)
+	}
+}
+
+// TestRefusedKeyDoesNotSpendGlobal: AllowKey refusals never touch the
+// global bucket; Allow refunds the client's token when the global bucket
+// refuses.
+func TestRefusedKeyDoesNotSpendGlobal(t *testing.T) {
+	c := newClock()
+	l := NewRateLimiter(c.now, 1, 2, 1, 4) // noisy takes its burst of 2, leaving 2
+	for range 100 {
+		l.Allow("noisy")
+	}
+	for i, k := range []string{"x", "y"} {
+		if ok, _ := l.Allow(k); !ok {
+			t.Fatalf("client %d refused: the noisy client drained the global bucket", i)
+		}
 	}
 }

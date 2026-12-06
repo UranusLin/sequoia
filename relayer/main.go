@@ -72,7 +72,7 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	srv := NewServer(cfg, entries, v,
-		guard.NewRateLimiter(now, cfg.IPPerMin, cfg.IPBurst, cfg.GlobalPerMin, cfg.GlobalBurst),
+		guard.NewRateLimiter(now, cfg.IPPerMin, cfg.IPBurst, cfg.GlobalPerMin, cfg.GlobalBurst).SetMaxKeys(cfg.MaxClients),
 		budget, pow, q, chain, log, now)
 	hs := &http.Server{
 		Addr:              cfg.Listen,
@@ -85,7 +85,8 @@ func run(log *slog.Logger) error {
 	}
 	log.Info("relayer starting", "listen", cfg.Listen, "rpc", cfg.RPCURL, "chainId", cfg.ChainID,
 		"relayer", chain.Address(), "realms", cfg.Realms, "simulate", cfg.Simulate, "origins", cfg.AllowedOrigins,
-		"powBits", cfg.PoWDifficulty, "stateFile", cfg.StateFile)
+		"powBits", cfg.PoWDifficulty, "powLifetimeSec", int(cfg.PoWTTL.Seconds()), "stateFile", cfg.StateFile,
+		"trustedProxies", len(cfg.TrustedProxies), "maxTrackedClients", cfg.MaxClients)
 
 	errc := make(chan error, 1)
 	go func() { errc <- hs.ListenAndServe() }()

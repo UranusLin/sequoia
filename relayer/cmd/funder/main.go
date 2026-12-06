@@ -27,6 +27,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"math"
@@ -52,15 +53,20 @@ type Config struct {
 	Amount, GasWanted                                                   int64
 	MaxTotal, MaxPerDay                                                 int
 	AllowedOrigins                                                      []string
-	TrustProxy, Simulate                                                bool
+	Simulate                                                            bool
+	TrustedProxies                                                      guard.TrustedProxies
 	IPPerMin, GlobalPerMin                                              float64
-	IPBurst, GlobalBurst, QueueSize                                     int
+	IPBurst, GlobalBurst, QueueSize, MaxClients                         int
 	PoWBits, PoWMaxOutstanding                                          int
 	PoWTTL, RequestTimeout                                              time.Duration
 }
 
 // DefaultPoWBits matches the relayer's Register default.
 const DefaultPoWBits = 21
+
+// DefaultPoWTTLSec matches the relayer's: the website solves first, then
+// asks for the deposit, so a slow solve must fit (see the relayer's config).
+const DefaultPoWTTLSec = 600
 
 func LoadConfig(getenv func(string) string) (Config, error) {
 	var bad []string
@@ -123,21 +129,29 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		MaxTotal:          int(num("FUNDER_MAX_TOTAL", 200)),
 		MaxPerDay:         int(num("FUNDER_MAX_PER_DAY", 50)),
 		AllowedOrigins:    origins,
-		TrustProxy:        boolean("FUNDER_TRUST_PROXY", false),
 		Simulate:          boolean("FUNDER_SIMULATE", true),
 		IPPerMin:          flt("FUNDER_IP_PER_MIN", 2),
 		IPBurst:           int(num("FUNDER_IP_BURST", 2)),
 		GlobalPerMin:      flt("FUNDER_GLOBAL_PER_MIN", 10),
 		GlobalBurst:       int(num("FUNDER_GLOBAL_BURST", 5)),
 		QueueSize:         int(num("FUNDER_QUEUE_SIZE", 4)),
+		MaxClients:        int(num("FUNDER_MAX_TRACKED_CLIENTS", guard.DefaultMaxKeys)),
 		PoWBits:           int(num("FUNDER_POW_BITS", DefaultPoWBits)),
-		PoWTTL:            time.Duration(num("FUNDER_POW_TTL_SEC", 120)) * time.Second,
+		PoWTTL:            time.Duration(num("FUNDER_POW_TTL_SEC", DefaultPoWTTLSec)) * time.Second,
 		PoWMaxOutstanding: int(num("FUNDER_POW_MAX_OUTSTANDING", 10_000)),
 		RequestTimeout:    time.Duration(num("FUNDER_REQUEST_TIMEOUT_SEC", 90)) * time.Second,
 	}
 	if len(bad) > 0 {
 		return c, fmt.Errorf("invalid value for %s", strings.Join(bad, ", "))
 	}
+	if str("FUNDER_TRUST_PROXY", "") != "" {
+		return c, errors.New("FUNDER_TRUST_PROXY is replaced by FUNDER_TRUSTED_PROXIES: list the proxy addresses or networks whose X-Forwarded-For may be believed")
+	}
+	tp, err := guard.ParseTrustedProxies(getenv("FUNDER_TRUSTED_PROXIES"))
+	if err != nil {
+		return c, fmt.Errorf("FUNDER_TRUSTED_PROXIES: %v", err)
+	}
+	c.TrustedProxies = tp
 	for _, o := range origins {
 		if o == "*" {
 			return c, errors.New(`FUNDER_ALLOWED_ORIGINS: list origins explicitly, "*" is not accepted`)
@@ -148,10 +162,10 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		return c, errors.New("FUNDER_AMOUNT, FUNDER_MAX_TOTAL and FUNDER_MAX_PER_DAY must be positive")
 	case c.StateFile == "" || c.StateFile == "none":
 		return c, errors.New("FUNDER_STATE_FILE is required: without it a restart would fund identities again")
-	case c.PoWBits < 1 || c.PoWBits > 40:
+	case c.PoWBits < 1 || c.PoWBits > guard.MaxDifficulty:
 		return c, errors.New("FUNDER_POW_BITS must be 1 to 40")
-	case c.IPBurst < 1 || c.GlobalBurst < 1 || c.QueueSize < 1 || c.PoWTTL < 10*time.Second || c.PoWMaxOutstanding < 1:
-		return c, errors.New("burst sizes, queue size and proof-of-work bounds must be positive (lifetime at least 10 s)")
+	case c.IPBurst < 1 || c.GlobalBurst < 1 || c.QueueSize < 1 || c.MaxClients < 1 || c.PoWTTL < 10*time.Second || c.PoWMaxOutstanding < 1:
+		return c, errors.New("burst sizes, queue size, tracked clients and proof-of-work bounds must be positive (lifetime at least 10 s)")
 	}
 	return c, nil
 }
@@ -183,9 +197,18 @@ type ledgerState struct {
 // Funding is one identity's entry.
 type Funding struct {
 	Status string `json:"status"` // "pending" (written before broadcast), "funded", "unknown"
-	At     string `json:"at"`
+	At     string `json:"at"`     // when it was reserved (RFC 3339, UTC): its day is the day it counts against
 	TxHash string `json:"txHash,omitempty"`
 	Height int64  `json:"height,omitempty"`
+	Note   string `json:"note,omitempty"` // set by reconcile
+}
+
+// day is the UTC day the reservation counts against.
+func (f Funding) day() string {
+	if len(f.At) >= len(time.DateOnly) {
+		return f.At[:len(time.DateOnly)]
+	}
+	return ""
 }
 
 func OpenLedger(path string, now guard.Clock) (*Ledger, error) {
@@ -245,14 +268,22 @@ func (l *Ledger) Reserve(id string, maxTotal, maxPerDay int) error {
 }
 
 // Release undoes a reservation whose deposit certainly did not happen
-// (refused in simulation or by the mempool).
+// (refused in simulation or by the mempool, or a node error before
+// anything was broadcast), so the identity may try again. The day's count
+// is decremented only if the reservation was made today: one made before
+// midnight UTC and released after it counted against the previous day, not
+// against today's.
 func (l *Ledger) Release(id string) error {
+	return l.release(id, "pending")
+}
+
+func (l *Ledger) release(id string, status string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if f, ok := l.st.Funded[id]; ok && f.Status == "pending" {
+	l.roll()
+	if f, ok := l.st.Funded[id]; ok && f.Status == status {
 		delete(l.st.Funded, id)
-		l.roll()
-		if l.st.Today > 0 {
+		if f.day() == l.st.Day && l.st.Today > 0 {
 			l.st.Today--
 		}
 	}
@@ -267,6 +298,17 @@ func (l *Ledger) Finish(id, status, txHash string, height int64) error {
 	f.Status, f.TxHash, f.Height = status, txHash, height
 	l.st.Funded[id] = f
 	return l.saveLocked()
+}
+
+// Entries returns a copy of every entry.
+func (l *Ledger) Entries() map[string]Funding {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make(map[string]Funding, len(l.st.Funded))
+	for k, v := range l.st.Funded {
+		out[k] = v
+	}
+	return out
 }
 
 // Get returns id's entry.
@@ -354,12 +396,19 @@ type challengeRequest struct {
 }
 
 func (s *Server) challenge(w http.ResponseWriter, r *http.Request) {
-	if !s.allow(w, r) {
+	key := guard.ClientKey(guard.ClientIP(r, s.cfg.TrustedProxies))
+	if ok, wait := s.limiter.AllowKey(key); !ok {
+		tooMany(w, wait, "rate limit: too many requests, retry later")
 		return
 	}
 	var req challengeRequest
 	if err := decode(w, r, &req); err != nil || req.Action != "fund" || !reStandalone.MatchString(req.Subject) {
 		writeErr(w, http.StatusBadRequest, `body must be {"action": "fund", "subject": "pq1<64 hex>"}`)
+		return
+	}
+	if ok, wait := s.limiter.AllowGlobal(); !ok {
+		s.limiter.RefundKey(key)
+		tooMany(w, wait, "rate limit: the funder is busy, retry later")
 		return
 	}
 	tok, exp := s.pow.Issue(guard.ActionFund, req.Subject)
@@ -376,11 +425,18 @@ type fundRequest struct {
 	} `json:"pow"`
 }
 
-// fund: rate limit, shape, proof of work, already funded or over a cap,
-// active in pqid, reserve (persisted), deposit, record.
+// fund checks, in order: the client's own rate limit; shape; already
+// funded; a global rate-limit token (so malformed or refused requests never
+// spend it); the proof of work (checked, not spent); active in pqid; the
+// caps (reserve, persisted); then the proof of work is spent and the
+// deposit queued. A request refused for a cap or a full queue keeps its
+// solved challenge, and one that fails before anything is broadcast gets it
+// back once and releases its reservation.
 func (s *Server) fund(w http.ResponseWriter, r *http.Request) {
-	ip := guard.ClientIP(r, s.cfg.TrustProxy)
-	if !s.allow(w, r) {
+	ip := guard.ClientIP(r, s.cfg.TrustedProxies)
+	key := guard.ClientKey(ip)
+	if ok, wait := s.limiter.AllowKey(key); !ok {
+		tooMany(w, wait, "rate limit: too many requests, retry later")
 		return
 	}
 	var req fundRequest
@@ -407,7 +463,12 @@ func (s *Server) fund(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "pow.challenge must be base64 and pow.nonce a decimal uint64")
 		return
 	}
-	if err := s.pow.Verify(guard.ActionFund, req.ID, tok, nonce); err != nil {
+	if ok, wait := s.limiter.AllowGlobal(); !ok {
+		s.limiter.RefundKey(key)
+		tooMany(w, wait, "rate limit: the funder is busy, retry later")
+		return
+	}
+	if err := s.pow.Check(guard.ActionFund, req.ID, tok, nonce); err != nil {
 		lg.Info("fund refused", "reason", "proof of work", "error", err.Error())
 		writeErr(w, http.StatusForbidden, err.Error())
 		return
@@ -433,20 +494,33 @@ func (s *Server) fund(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, status, err.Error())
 		return
 	}
+	if err := s.pow.Consume(tok); err != nil {
+		_ = s.ledger.Release(req.ID)
+		lg.Info("fund refused", "reason", "proof of work", "error", err.Error())
+		writeErr(w, http.StatusForbidden, err.Error())
+		return
+	}
 	done, err := s.queue.Enqueue(r.Context(), req.ID)
 	if err != nil {
 		_ = s.ledger.Release(req.ID)
+		s.pow.Release(tok)
 		tooMany(w, 5*time.Second, "the funder's queue is full, retry shortly")
 		return
 	}
 	finish := func(o guard.Outcome[gnochain.Result]) (int, any) {
 		switch {
+		case o.Err != nil && errors.Is(o.Err, gnochain.ErrNotBroadcast): // nothing was sent: retry is safe
+			_ = s.ledger.Release(req.ID)
+			s.pow.Release(tok)
+			lg.Warn("deposit not broadcast", "error", o.Err.Error())
+			return http.StatusBadGateway, map[string]any{"error": "chain error before broadcast; nothing was sent, retry shortly", "broadcast": false}
 		case o.Err != nil: // unknown outcome: keep it counted
 			_ = s.ledger.Finish(req.ID, "unknown", "", 0)
 			lg.Error("deposit outcome unknown", "error", o.Err.Error())
 			return http.StatusBadGateway, map[string]string{"error": "chain error; the deposit may still land, and this identity will not be funded again"}
 		case !o.Res.Broadcast: // refused in simulation or by the mempool: nothing happened
 			_ = s.ledger.Release(req.ID)
+			s.pow.Release(tok)
 			lg.Info("deposit refused", "error", o.Res.Error)
 			return http.StatusUnprocessableEntity, map[string]any{"error": o.Res.Error, "broadcast": false}
 		case o.Res.Error != "": // failed in its block: no coins moved, but keep it counted
@@ -468,14 +542,6 @@ func (s *Server) fund(w http.ResponseWriter, r *http.Request) {
 		go finish(<-done)
 		writeErr(w, http.StatusGatewayTimeout, "timed out waiting for the chain; the deposit may still land")
 	}
-}
-
-func (s *Server) allow(w http.ResponseWriter, r *http.Request) bool {
-	if ok, wait := s.limiter.Allow(guard.ClientIP(r, s.cfg.TrustProxy)); !ok {
-		tooMany(w, wait, "rate limit: too many requests, retry later")
-		return false
-	}
-	return true
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) error {
@@ -509,17 +575,41 @@ func main() {
 }
 
 func run(log *slog.Logger) error {
+	fs := flag.NewFlagSet("funder", flag.ContinueOnError)
+	reconcile := fs.Bool("reconcile", false, "settle deposits with an unknown outcome from the vault balance on chain, then exit (stop the funder first; needs no key)")
+	releaseEmpty := fs.Bool("release-empty", false, "with -reconcile: also release unknown entries whose vault balance is 0 (may fund an identity twice if it withdrew everything)")
+	minAge := fs.Duration("min-age", 10*time.Minute, "with -reconcile: leave entries reserved more recently than this")
+	if err := fs.Parse(os.Args[1:]); err != nil {
+		return err
+	}
 	ks := gnochain.LoadKeySource("FUNDER", os.Getenv, os.Unsetenv)
 	cfg, err := LoadConfig(os.Getenv)
 	if err != nil {
 		return err
+	}
+	now := time.Now
+	lock, err := lockState(cfg.StateFile)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if *reconcile {
+		ks = gnochain.KeySource{}
+		ledger, err := OpenLedger(cfg.StateFile, now)
+		if err != nil {
+			return err
+		}
+		rd, err := gnochain.NewReader(cfg.RPCURL)
+		if err != nil {
+			return err
+		}
+		return Reconcile(ledger, rd, cfg.Vault, *minAge, *releaseEmpty, now, os.Stdout)
 	}
 	chain, err := gnochain.New(cfg.RPCURL, cfg.ChainID, cfg.GasFee, cfg.MaxDeposit, ks)
 	ks = gnochain.KeySource{}
 	if err != nil {
 		return err
 	}
-	now := time.Now
 	ledger, err := OpenLedger(cfg.StateFile, now)
 	if err != nil {
 		return err
@@ -530,7 +620,7 @@ func run(log *slog.Logger) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	s := NewServer(cfg, chain, ledger, guard.NewRateLimiter(now, cfg.IPPerMin, cfg.IPBurst, cfg.GlobalPerMin, cfg.GlobalBurst), pow, log)
+	s := NewServer(cfg, chain, ledger, guard.NewRateLimiter(now, cfg.IPPerMin, cfg.IPBurst, cfg.GlobalPerMin, cfg.GlobalBurst).SetMaxKeys(cfg.MaxClients), pow, log)
 	go s.queue.Run(ctx)
 	hs := &http.Server{
 		Addr: cfg.Listen, Handler: s.Handler(),

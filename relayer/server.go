@@ -13,6 +13,7 @@ import (
 
 	"github.com/gnolang/gno/tm2/pkg/std"
 
+	"sequoia/relayer/internal/gnochain"
 	"sequoia/relayer/internal/guard"
 )
 
@@ -84,7 +85,8 @@ type challengeRequest struct {
 // key. It is rate-limited like a relay request.
 func (s *Server) challenge(w http.ResponseWriter, r *http.Request) {
 	ip := s.clientIP(r)
-	if ok, wait := s.limiter.Allow(ip); !ok {
+	key := guard.ClientKey(ip)
+	if ok, wait := s.limiter.AllowKey(key); !ok {
 		s.log.Info("challenge refused", "ip", ip, "reason", "rate limit")
 		tooMany(w, wait, "rate limit: too many requests, retry later")
 		return
@@ -100,6 +102,13 @@ func (s *Server) challenge(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "subject: "+err.Error())
 		return
 	}
+	// Only a well-formed request spends a global token.
+	if ok, wait := s.limiter.AllowGlobal(); !ok {
+		s.limiter.RefundKey(key)
+		s.log.Info("challenge refused", "ip", ip, "reason", "global rate limit")
+		tooMany(w, wait, "rate limit: the relayer is busy, retry later")
+		return
+	}
 	tok, exp := s.pow.Issue(guard.ActionRegister, req.Subject)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"challenge":  base64.StdEncoding.EncodeToString(tok),
@@ -109,34 +118,43 @@ func (s *Server) challenge(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// checkPoW verifies the proof of work of a call that needs one.
-func (s *Server) checkPoW(c *Checked, sol *powSolution) error {
+// checkPoW checks the proof of work of a call that needs one, without
+// spending it, and returns the token to spend (nil for a call without one).
+func (s *Server) checkPoW(c *Checked, sol *powSolution) ([]byte, error) {
 	if !c.PoW {
-		return nil
+		return nil, nil
 	}
 	if sol == nil {
-		return &ValidationError{Status: http.StatusPreconditionRequired, Msg: c.Func + " needs a proof of work: POST /v1/challenge {\"action\": \"register\", \"subject\": <public key>}, solve it, and send it as \"pow\""}
+		return nil, &ValidationError{Status: http.StatusPreconditionRequired, Msg: c.Func + " needs a proof of work: POST /v1/challenge {\"action\": \"register\", \"subject\": <public key>}, solve it, and send it as \"pow\""}
 	}
 	tok, err := base64.StdEncoding.DecodeString(sol.Challenge)
 	if err != nil {
-		return &ValidationError{Status: http.StatusBadRequest, Msg: "pow.challenge is not base64"}
+		return nil, &ValidationError{Status: http.StatusBadRequest, Msg: "pow.challenge is not base64"}
 	}
 	n, err := strconv.ParseUint(sol.Nonce, 10, 64)
 	if err != nil {
-		return &ValidationError{Status: http.StatusBadRequest, Msg: "pow.nonce must be a decimal uint64"}
+		return nil, &ValidationError{Status: http.StatusBadRequest, Msg: "pow.nonce must be a decimal uint64"}
 	}
-	if err := s.pow.Verify(guard.ActionRegister, c.Subject, tok, n); err != nil {
-		return &ValidationError{Status: http.StatusForbidden, Msg: err.Error()}
+	if err := s.pow.Check(guard.ActionRegister, c.Subject, tok, n); err != nil {
+		return nil, &ValidationError{Status: http.StatusForbidden, Msg: err.Error()}
 	}
-	return nil
+	return tok, nil
 }
 
+// relay checks, in order: the client's own rate limit; body size, JSON
+// shape, allowlist and arguments; then a global rate-limit token, so that
+// refused or malformed requests never spend the global bucket; the proof of
+// work (checked, not yet spent); the daily budget (reserved); then the proof
+// of work is spent and the call queued. A request refused for budget or
+// queue reasons keeps its solved challenge, and one that fails before
+// anything is broadcast gets it back once (guard.PoW.Release).
 func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 	start := s.now()
 	ip := s.clientIP(r)
+	key := guard.ClientKey(ip)
 	lg := s.log.With("ip", ip)
 
-	if ok, wait := s.limiter.Allow(ip); !ok {
+	if ok, wait := s.limiter.AllowKey(key); !ok {
 		lg.Info("relay refused", "reason", "rate limit")
 		tooMany(w, wait, "rate limit: too many requests, retry later")
 		return
@@ -172,10 +190,17 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lg = lg.With("realm", c.Path, "func", c.Func, "id", c.ID, "argBytes", c.ArgSizes, "gasWanted", c.GasWanted)
+	if ok, wait := s.limiter.AllowGlobal(); !ok {
+		s.limiter.RefundKey(key)
+		lg.Info("relay refused", "reason", "global rate limit")
+		tooMany(w, wait, "rate limit: the relayer is busy, retry later")
+		return
+	}
 
 	// The proof of work is checked before any budget is held or any node
-	// work (simulation) is done.
-	if err := s.checkPoW(c, req.PoW); err != nil {
+	// work (simulation) is done, and spent only once the budget is held.
+	tok, err := s.checkPoW(c, req.PoW)
+	if err != nil {
 		lg.Info("relay refused", "reason", "proof of work", "error", err.Error())
 		writeErr(w, err.(*ValidationError).Status, err.Error())
 		return
@@ -189,9 +214,20 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 		tooMany(w, wait, msg)
 		return
 	}
+	if tok != nil {
+		if err := s.pow.Consume(tok); err != nil {
+			s.budget.Settle(c.Class, c.GasWanted, s.maxUgnot, 0, 0)
+			lg.Info("relay refused", "reason", "proof of work", "error", err.Error())
+			writeErr(w, http.StatusForbidden, err.Error())
+			return
+		}
+	}
 	done, err := s.queue.Enqueue(r.Context(), c)
 	if err != nil {
 		s.budget.Settle(c.Class, c.GasWanted, s.maxUgnot, 0, 0)
+		if tok != nil {
+			s.pow.Release(tok)
+		}
 		lg.Warn("relay refused", "reason", "queue full")
 		tooMany(w, 5*time.Second, "the relay queue is full, retry shortly")
 		return
@@ -199,18 +235,22 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 
 	finish := func(jr jobResult) {
 		gas, ugnot := jr.Res.GasUsed, jr.Res.UgnotSpent
-		if !jr.Res.Broadcast { // refused in simulation or by the mempool: nothing paid
+		notSent := jr.Err != nil && errors.Is(jr.Err, gnochain.ErrNotBroadcast)
+		switch {
+		case notSent, jr.Err == nil && !jr.Res.Broadcast: // never reached a block: nothing paid
 			gas, ugnot = 0, 0
-		}
-		if jr.Err != nil { // unknown outcome: charge the whole reservation
+		case jr.Err != nil: // unknown outcome: charge the whole reservation
 			gas, ugnot = c.GasWanted, s.maxUgnot
 		}
 		s.budget.Settle(c.Class, c.GasWanted, s.maxUgnot, gas, ugnot)
+		if tok != nil && (notSent || (jr.Err == nil && !jr.Res.Broadcast)) {
+			s.pow.Release(tok) // nothing was broadcast: the solution may be sent once more
+		}
 		attrs := []any{"ms", s.now().Sub(start).Milliseconds(), "broadcast", jr.Res.Broadcast,
 			"gasUsed", jr.Res.GasUsed, "ugnotSpent", jr.Res.UgnotSpent, "txHash", jr.Res.TxHash, "height", jr.Res.Height}
 		switch {
 		case jr.Err != nil:
-			lg.Error("relay failed", append(attrs, "error", jr.Err.Error())...)
+			lg.Error("relay failed", append(attrs, "error", jr.Err.Error(), "notBroadcast", notSent)...)
 		case jr.Res.Error != "":
 			lg.Info("relay call failed on chain", append(attrs, "error", jr.Res.Error)...)
 		default:
@@ -224,6 +264,8 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 	case jr := <-done:
 		finish(jr)
 		switch {
+		case jr.Err != nil && errors.Is(jr.Err, gnochain.ErrNotBroadcast):
+			writeErr(w, http.StatusBadGateway, "chain error before broadcast (nothing was sent; retry): "+jr.Err.Error())
 		case jr.Err != nil:
 			writeErr(w, http.StatusBadGateway, "chain error: "+jr.Err.Error())
 		case jr.Res.Error != "":
@@ -237,7 +279,7 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) clientIP(r *http.Request) string { return guard.ClientIP(r, s.cfg.TrustProxy) }
+func (s *Server) clientIP(r *http.Request) string { return guard.ClientIP(r, s.cfg.TrustedProxies) }
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	s.healthMu.Lock()

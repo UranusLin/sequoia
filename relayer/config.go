@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"sequoia/relayer/internal/guard"
 )
 
 // Config is everything the relayer reads from its environment, except the
@@ -21,7 +23,10 @@ type Config struct {
 	Simulate       bool
 	Allow128f      bool
 	AllowedOrigins []string
-	TrustProxy     bool
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For is read
+	// (RELAYER_TRUSTED_PROXIES); empty: the client is the TCP peer.
+	TrustedProxies guard.TrustedProxies
+	MaxClients     int // clients the rate limiter tracks at once
 	MaxBodyBytes   int64
 	IPPerMin       float64
 	IPBurst        int
@@ -56,7 +61,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		Simulate:           e.boolean("RELAYER_SIMULATE", true),
 		Allow128f:          e.boolean("RELAYER_ALLOW_128F", false),
 		AllowedOrigins:     e.list("RELAYER_ALLOWED_ORIGINS", ""), // none: no browser origin may call it unless listed
-		TrustProxy:         e.boolean("RELAYER_TRUST_PROXY", false),
+		MaxClients:         int(e.int64("RELAYER_MAX_TRACKED_CLIENTS", guard.DefaultMaxKeys)),
 		MaxBodyBytes:       e.int64("RELAYER_MAX_BODY_BYTES", 64<<10),
 		IPPerMin:           e.float("RELAYER_IP_PER_MIN", 6),
 		IPBurst:            int(e.int64("RELAYER_IP_BURST", 3)),
@@ -68,7 +73,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		DailyUgnotRegister: e.int64("RELAYER_DAILY_UGNOT_REGISTER", 90_000_000),
 		StateFile:          e.str("RELAYER_STATE_FILE", "relayer-budget.json"),
 		PoWDifficulty:      int(e.int64("RELAYER_POW_BITS", DefaultPoWBits)),
-		PoWTTL:             time.Duration(e.int64("RELAYER_POW_TTL_SEC", 120)) * time.Second,
+		PoWTTL:             time.Duration(e.int64("RELAYER_POW_TTL_SEC", DefaultPoWTTLSec)) * time.Second,
 		PoWMaxOutstanding:  int(e.int64("RELAYER_POW_MAX_OUTSTANDING", 100_000)),
 		QueueSize:          int(e.int64("RELAYER_QUEUE_SIZE", 8)),
 		RequestTimeout:     time.Duration(e.int64("RELAYER_REQUEST_TIMEOUT_SEC", 120)) * time.Second,
@@ -81,6 +86,14 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if e.err != nil {
 		return c, e.err
 	}
+	if v := strings.TrimSpace(getenv("RELAYER_TRUST_PROXY")); v != "" {
+		return c, fmt.Errorf("RELAYER_TRUST_PROXY is replaced by RELAYER_TRUSTED_PROXIES: list the proxy addresses or networks whose X-Forwarded-For may be believed")
+	}
+	tp, err := guard.ParseTrustedProxies(getenv("RELAYER_TRUSTED_PROXIES"))
+	if err != nil {
+		return c, fmt.Errorf("RELAYER_TRUSTED_PROXIES: %v", err)
+	}
+	c.TrustedProxies = tp
 	for _, o := range c.AllowedOrigins {
 		if o == "*" {
 			return c, fmt.Errorf("RELAYER_ALLOWED_ORIGINS: list origins explicitly, \"*\" is not accepted")
@@ -89,11 +102,11 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if c.StateFile == "none" {
 		c.StateFile = ""
 	}
-	if c.PoWDifficulty < 1 || c.PoWDifficulty > 40 || c.PoWTTL < 10*time.Second || c.PoWMaxOutstanding < 1 {
+	if c.PoWDifficulty < 1 || c.PoWDifficulty > guard.MaxDifficulty || c.PoWTTL < 10*time.Second || c.PoWMaxOutstanding < 1 {
 		return c, fmt.Errorf("RELAYER_POW_BITS must be 1-40, RELAYER_POW_TTL_SEC at least 10, RELAYER_POW_MAX_OUTSTANDING positive")
 	}
-	if c.QueueSize < 1 || c.MaxBodyBytes < 1024 || c.IPBurst < 1 || c.GlobalBurst < 1 {
-		return c, fmt.Errorf("queue size, burst sizes and body limit must be positive (body at least 1024)")
+	if c.QueueSize < 1 || c.MaxBodyBytes < 1024 || c.IPBurst < 1 || c.GlobalBurst < 1 || c.MaxClients < 1 {
+		return c, fmt.Errorf("queue size, burst sizes, tracked clients and body limit must be positive (body at least 1024)")
 	}
 	return c, nil
 }
@@ -118,6 +131,16 @@ func (c *Config) AddRealm(name string, getenv func(string) string) {
 // Chromium on an Apple Silicon laptop (docs/relayer.md): about 4.6 s on
 // average, 3.2 s median; pqsign in Go takes well under a second.
 const DefaultPoWBits = 21
+
+// DefaultPoWTTLSec is the default challenge lifetime. The website solves
+// the proof of work first and only then fetches, signs and submits the
+// call, so the lifetime must cover a slow solve plus signing plus submit:
+// a phone at a tenth of the laptop's rate needs about 46 s on average for
+// 21 bits and several times that in the slow tail (the search is
+// geometric: 1 in 20 takes three times the mean). Ten minutes leaves room;
+// a used token is remembered until it expires, so the replay set is
+// bounded by RELAYER_POW_MAX_OUTSTANDING, not by the lifetime.
+const DefaultPoWTTLSec = 600
 
 type env struct {
 	get func(string) string

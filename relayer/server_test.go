@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -31,7 +32,7 @@ type fakeChain struct {
 	maxRun   int
 	gate     chan struct{}
 	fail     string // simulated realm panic
-	nodeErr  error  // node failure: outcome unknown
+	nodeErr  error  // node failure: outcome unknown, or wrapping gnochain.ErrNotBroadcast
 	simulate []bool
 }
 
@@ -241,11 +242,16 @@ func TestRelayRateLimit429(t *testing.T) {
 	if w.Code != 429 || w.Header().Get("Retry-After") == "" {
 		t.Fatalf("status %d, Retry-After %q", w.Code, w.Header().Get("Retry-After"))
 	}
-	// Another client is not affected; with TrustProxy off, X-Forwarded-For is ignored.
+	// Another client is not affected; with no trusted proxy, X-Forwarded-For is ignored.
 	if w := do(h, "POST", "/v1/relay", postBody("hi"), "X-Forwarded-For", "198.51.100.1"); w.Code != 429 {
 		t.Fatalf("spoofed X-Forwarded-For must not reset the limit: %d", w.Code)
 	}
-	s.cfg.TrustProxy = true
+	other, _ := guard.ParseTrustedProxies("192.0.2.0/24")
+	s.cfg.TrustedProxies = other
+	if w := do(h, "POST", "/v1/relay", postBody("hi"), "X-Forwarded-For", "198.51.100.1"); w.Code != 429 {
+		t.Fatalf("X-Forwarded-For from a peer that is not a trusted proxy must be ignored: %d", w.Code)
+	}
+	s.cfg.TrustedProxies, _ = guard.ParseTrustedProxies("203.0.113.9")
 	if w := do(h, "POST", "/v1/relay", postBody("hi"), "X-Forwarded-For", "198.51.100.1"); w.Code != 200 {
 		t.Fatalf("behind a trusted proxy, the forwarded client has its own bucket: %d", w.Code)
 	}
@@ -546,5 +552,139 @@ func TestStrictDefaults(t *testing.T) {
 	})
 	if c2.StateFile != "" {
 		t.Fatal(`RELAYER_STATE_FILE=none must keep the budget in memory`)
+	}
+}
+
+// doFrom sends a request from the given TCP peer address.
+func doFrom(h http.Handler, peer, method, path, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.RemoteAddr = peer
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+// TestGarbageFromOneSlash64DoesNotDrainGlobal: one client rotating through
+// the addresses of its IPv6 /64 shares one bucket, and neither its refused
+// requests nor its malformed ones spend the global bucket, so another
+// client is still served.
+func TestGarbageFromOneSlash64DoesNotDrainGlobal(t *testing.T) {
+	cfg := testConfig()
+	cfg.IPBurst, cfg.IPPerMin = 3, 1
+	cfg.GlobalBurst, cfg.GlobalPerMin = 5, 1
+	chain := &fakeChain{}
+	s, _ := newTestServer(t, cfg, chain)
+	h := s.Handler()
+	codes := map[int]int{}
+	for i := range 500 {
+		peer := "[2001:db8:1:2:" + strconv.FormatInt(int64(i), 16) + "::1]:4000"
+		body := []string{"{", `{"realm":"pqboard"}`, `{"realm":"nope","func":"X","args":[]}`, postBody("hi")}[i%4]
+		codes[doFrom(h, peer, "POST", "/v1/relay", body).Code]++
+	}
+	if codes[429] < 490 {
+		t.Fatalf("500 requests from one /64: %v, want all but its burst refused", codes)
+	}
+	for i := range 3 {
+		if w := doFrom(h, "198.51.100."+strconv.Itoa(i+1)+":1", "POST", "/v1/relay", postBody("hi")); w.Code != 200 {
+			t.Fatalf("another client after the /64 flood: %d %s", w.Code, w.Body)
+		}
+	}
+	// Malformed requests from many IPv4 clients do not spend global tokens either.
+	for i := range 50 {
+		doFrom(h, "192.0.2."+strconv.Itoa(i+1)+":1", "POST", "/v1/relay", `{"realm":"pqboard","func":"Post","args":["x"]}`)
+	}
+	if w := doFrom(h, "198.51.100.200:1", "POST", "/v1/relay", postBody("hi")); w.Code != 200 {
+		t.Fatalf("garbage from many clients drained the global bucket: %d %s", w.Code, w.Body)
+	}
+	if n, _ := s.limiter.Tracked(); n > 60 {
+		t.Fatalf("%d clients tracked", n)
+	}
+}
+
+// TestSolvedChallengeSurvivesQueueRefusal: a Register refused because the
+// queue is full keeps its proof of work; once it pays for a broadcast call
+// it is spent.
+func TestSolvedChallengeSurvivesQueueRefusal(t *testing.T) {
+	pk := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{21}, 32))
+	// Queue full: hold the worker with one post, fill the queue with another.
+	cfg2 := testConfig()
+	cfg2.QueueSize = 1
+	chain2 := &fakeChain{gate: make(chan struct{})}
+	s2, _ := newTestServer(t, cfg2, chain2)
+	h2 := s2.Handler()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); do(h2, "POST", "/v1/relay", postBody("a")) }()
+	waitFor(t, func() bool { chain2.mu.Lock(); defer chain2.mu.Unlock(); return len(chain2.calls) == 1 })
+	go func() { defer wg.Done(); do(h2, "POST", "/v1/relay", postBody("b")) }()
+	waitFor(t, func() bool { return s2.queue.Len() == 1 })
+	sol2 := solveFor(t, h2, pk)
+	if w := do(h2, "POST", "/v1/relay", registerBody(pk, sol2)); w.Code != 429 || !strings.Contains(w.Body.String(), "queue") {
+		t.Fatalf("register with a full queue: %d %s", w.Code, w.Body)
+	}
+	chain2.gate <- struct{}{}
+	chain2.gate <- struct{}{}
+	wg.Wait()
+	close(chain2.gate)
+	if w := do(h2, "POST", "/v1/relay", registerBody(pk, sol2)); w.Code != 200 {
+		t.Fatalf("the same solution after the queue drained: %d %s", w.Code, w.Body)
+	}
+	if w := do(h2, "POST", "/v1/relay", registerBody(pk, sol2)); w.Code != 403 || !strings.Contains(w.Body.String(), "already used") {
+		t.Fatalf("a solution that paid for a broadcast call is spent: %d %s", w.Code, w.Body)
+	}
+}
+
+// TestSolvedChallengeBudgetThenRetry: refused for budget, the same solution
+// is accepted once the budget allows it again.
+func TestSolvedChallengeBudgetThenRetry(t *testing.T) {
+	cfg := testConfig()
+	cfg.DailyGasRegister = 80_000_000
+	chain := &fakeChain{gate: make(chan struct{})}
+	s, _ := newTestServer(t, cfg, chain)
+	h := s.Handler()
+	pk0 := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{30}, 32))
+	pk := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{31}, 32))
+	sol := solveFor(t, h, pk)
+	done := make(chan int)
+	go func() { done <- do(h, "POST", "/v1/relay", registerBody(pk0, solveFor(t, h, pk0))).Code }()
+	waitFor(t, func() bool { chain.mu.Lock(); defer chain.mu.Unlock(); return len(chain.calls) == 1 })
+	// The first register holds the whole register budget while it runs.
+	if w := do(h, "POST", "/v1/relay", registerBody(pk, sol)); w.Code != 429 {
+		t.Fatalf("while the budget is held: %d %s", w.Code, w.Body)
+	}
+	chain.fail = "pqid: something" // the first one is refused in simulation: its reservation is released
+	chain.gate <- struct{}{}
+	if c := <-done; c != 422 {
+		t.Fatalf("first register: %d", c)
+	}
+	chain.fail = ""
+	close(chain.gate)
+	if w := do(h, "POST", "/v1/relay", registerBody(pk, sol)); w.Code != 200 {
+		t.Fatalf("the solution refused for budget must still be good: %d %s", w.Code, w.Body)
+	}
+}
+
+// TestNotBroadcastRefundsOnce: a call refused in simulation, or failing
+// before broadcast, costs nothing and gives its solution back once.
+func TestNotBroadcastRefundsOnce(t *testing.T) {
+	cfg := testConfig()
+	chain := &fakeChain{nodeErr: fmt.Errorf("simulation: connection refused (%w)", gnochain.ErrNotBroadcast)}
+	s, _ := newTestServer(t, cfg, chain)
+	h := s.Handler()
+	pk := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{40}, 32))
+	sol := solveFor(t, h, pk)
+	w := do(h, "POST", "/v1/relay", registerBody(pk, sol))
+	if w.Code != 502 || !strings.Contains(w.Body.String(), "nothing was sent") {
+		t.Fatalf("not broadcast: %d %s", w.Code, w.Body)
+	}
+	if st := s.budget.Status(); st.GasUsed != 0 || st.UgnotSpent != 0 {
+		t.Fatalf("a call that was never broadcast was charged: %+v", st)
+	}
+	chain.nodeErr, chain.fail = nil, "pqid: invalid signature"
+	if w := do(h, "POST", "/v1/relay", registerBody(pk, sol)); w.Code != 422 {
+		t.Fatalf("second use (refunded once): %d %s", w.Code, w.Body)
+	}
+	if w := do(h, "POST", "/v1/relay", registerBody(pk, sol)); w.Code != 403 || !strings.Contains(w.Body.String(), "already used") {
+		t.Fatalf("third use must be refused (one refund only): %d %s", w.Code, w.Body)
 	}
 }

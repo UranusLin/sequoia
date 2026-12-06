@@ -1,8 +1,20 @@
-# Relayer and demo funder for a public testnet. Each reads its key from its
-# own env file (relayer.env, funder.env: copy .env.example and
-# funder.env.example; never commit them), and keeps its state in a named
-# volume. Put your own TLS reverse proxy in front and list the site's
-# exact origin in RELAYER_ALLOWED_ORIGINS and FUNDER_ALLOWED_ORIGINS.
+# Relayer and demo funder for a public testnet, on a server that already runs
+# other sites behind its own reverse proxy. Nothing here binds 80 or 443 or
+# runs a proxy: each service listens on 127.0.0.1 only, on a port of its own
+# (18090 and 18091 by default; set SEQUOIA_RELAYER_PORT / SEQUOIA_FUNDER_PORT
+# to pick others), and your existing proxy forwards a hostname or a path to it.
+# See docs/deploy.md.
+#
+# Each reads its key from its own env file (relayer.env, funder.env: copy
+# .env.example and funder.env.example; never commit them) and keeps its state
+# in a named volume.
+#
+# Client addresses: the proxy connects to 127.0.0.1:<port>, and Docker's port
+# forwarder hands the connection to the container from this network's
+# gateway (172.31.90.1 below), so that is the one address whose
+# X-Forwarded-For is believed. If 172.31.90.0/24 is taken on your host, set
+# SEQUOIA_SUBNET and SEQUOIA_GATEWAY. Check the "ip" field of the first logged
+# request: it must be the visitor's address, not the gateway's.
 #
 #   docker compose -f relayer/compose.yml up -d --build
 services:
@@ -12,9 +24,10 @@ services:
     environment:
       RELAYER_LISTEN: 0.0.0.0:8090
       RELAYER_STATE_FILE: /data/relayer-budget.json
-      RELAYER_TRUST_PROXY: "true" # only behind your own reverse proxy
-    ports: ["127.0.0.1:8090:8090"]
+      RELAYER_TRUSTED_PROXIES: ${SEQUOIA_GATEWAY:-172.31.90.1}
+    ports: ["127.0.0.1:${SEQUOIA_RELAYER_PORT:-18090}:8090"]
     volumes: ["relayer-data:/data"]
+    networks: [sequoia]
     read_only: true
     restart: unless-stopped
   funder:
@@ -23,11 +36,18 @@ services:
     environment:
       FUNDER_LISTEN: 0.0.0.0:8091
       FUNDER_STATE_FILE: /data/funder-state.json
-      FUNDER_TRUST_PROXY: "true"
-    ports: ["127.0.0.1:8091:8091"]
+      FUNDER_TRUSTED_PROXIES: ${SEQUOIA_GATEWAY:-172.31.90.1}
+    ports: ["127.0.0.1:${SEQUOIA_FUNDER_PORT:-18091}:8091"]
     volumes: ["funder-data:/data"]
+    networks: [sequoia]
     read_only: true
     restart: unless-stopped
+networks:
+  sequoia:
+    ipam:
+      config:
+        - subnet: ${SEQUOIA_SUBNET:-172.31.90.0/24}
+          gateway: ${SEQUOIA_GATEWAY:-172.31.90.1}
 volumes:
   relayer-data:
   funder-data:

@@ -81,3 +81,41 @@ func TestSolveFixed(t *testing.T) {
 		t.Fatalf("got %d", n)
 	}
 }
+
+// TestPoWCheckConsumeRelease: Check does not spend a token, Consume does,
+// and Release gives it back exactly once.
+func TestPoWCheckConsumeRelease(t *testing.T) {
+	c := newClock()
+	p, err := NewPoW(c.now, 4, time.Minute, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, _ := p.Issue(ActionRegister, "pk")
+	n := Solve(tok, 4)
+	for range 3 {
+		if err := p.Check(ActionRegister, "pk", tok, n); err != nil {
+			t.Fatalf("check must not spend: %v", err)
+		}
+	}
+	if err := p.Consume(tok); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Check(ActionRegister, "pk", tok, n); err == nil {
+		t.Fatal("a consumed token passed Check")
+	}
+	if err := p.Consume(tok); err == nil {
+		t.Fatal("a consumed token was consumed again")
+	}
+	p.Release(tok)
+	p.Release(tok) // the second release does nothing
+	if err := p.Verify(ActionRegister, "pk", tok, n); err != nil {
+		t.Fatalf("after one release the token passes once more: %v", err)
+	}
+	p.Release(tok)
+	if err := p.Verify(ActionRegister, "pk", tok, n); err == nil {
+		t.Fatal("a token was refunded twice")
+	}
+	if _, err := NewPoW(c.now, MaxDifficulty+1, time.Minute, 10); err == nil || MaxDifficulty != 40 {
+		t.Fatal("difficulty above MaxDifficulty (40) must be refused")
+	}
+}

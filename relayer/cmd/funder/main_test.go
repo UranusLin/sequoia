@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -280,4 +281,161 @@ func TestConfigAndCORS(t *testing.T) {
 	if w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte(`"remaining":3`)) {
 		t.Fatalf("health: %d %s", w.Code, w.Body)
 	}
+}
+
+// solved asks for a challenge for subject and returns the fund body.
+func (e *env) solved(target, subject string) string {
+	e.t.Helper()
+	w := e.do("POST", "/v1/challenge", `{"action":"fund","subject":"`+subject+`"}`)
+	if w.Code != 200 {
+		e.t.Fatalf("challenge: %d %s", w.Code, w.Body)
+	}
+	var ch struct{ Challenge string }
+	_ = json.Unmarshal(w.Body.Bytes(), &ch)
+	tok, _ := base64.StdEncoding.DecodeString(ch.Challenge)
+	body, _ := json.Marshal(map[string]any{"id": target, "pow": map[string]string{
+		"challenge": ch.Challenge, "nonce": strconv.FormatUint(guard.Solve(tok, int(tok[2])), 10)}})
+	return string(body)
+}
+
+// TestNotBroadcastIsReleased: a simulation RPC failure (nothing was sent)
+// releases the reservation and the proof of work, so the same request
+// succeeds on retry; a broadcast error keeps the identity reserved.
+func TestNotBroadcastIsReleased(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	clk := &clock{time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)}
+	chain := &fakeChain{errs: []error{fmt.Errorf("simulation: connection refused (%w)", gnochain.ErrNotBroadcast)}}
+	e := newEnv(t, path, chain, clk, nil)
+	body := e.solved(id(1), id(1))
+	if w := e.do("POST", "/v1/fund", body); w.Code != 502 || !strings.Contains(w.Body.String(), "nothing was sent") {
+		t.Fatalf("not broadcast: %d %s", w.Code, w.Body)
+	}
+	if _, ok := e.chainLedger(t).Get(id(1)); ok {
+		t.Fatal("an identity whose deposit was never broadcast stays reserved")
+	}
+	if w := e.do("POST", "/v1/fund", body); w.Code != 200 {
+		t.Fatalf("retry with the same solution: %d %s", w.Code, w.Body)
+	}
+	if _, today := e.chainLedger(t).Counts(); today != 1 {
+		t.Fatalf("today %d, want 1", today)
+	}
+}
+
+func (e *env) chainLedger(t *testing.T) *Ledger {
+	t.Helper()
+	l, err := OpenLedger(e.path, e.clk.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// TestReleaseAcrossMidnight: a reservation made on day D and released on
+// D+1 does not lower D+1's count.
+func TestReleaseAcrossMidnight(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	clk := &clock{time.Date(2026, 12, 7, 23, 59, 50, 0, time.UTC)}
+	l, _ := OpenLedger(path, clk.now)
+	if err := l.Reserve(id(1), 10, 1); err != nil { // day D, its last seconds
+		t.Fatal(err)
+	}
+	clk.t = clk.t.Add(20 * time.Second) // D+1
+	if err := l.Reserve(id(2), 10, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Release(id(1)); err != nil { // D's deposit refused after midnight
+		t.Fatal(err)
+	}
+	if _, today := l.Counts(); today != 1 {
+		t.Fatalf("D+1's count is %d after releasing D's reservation, want 1", today)
+	}
+	if err := l.Reserve(id(3), 10, 1); !errors.Is(err, errDayCap) {
+		t.Fatalf("D+1's cap of 1 is used: %v", err)
+	}
+	if err := l.Release(id(2)); err != nil { // the same day: decremented
+		t.Fatal(err)
+	}
+	if _, today := l.Counts(); today != 0 {
+		t.Fatalf("today %d, want 0", today)
+	}
+}
+
+// TestCapRefusalKeepsChallenge: refused for the day's cap, the solved
+// challenge is not spent; it is accepted the next day (still within its
+// lifetime) and spent then.
+func TestCapRefusalKeepsChallenge(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	clk := &clock{time.Date(2026, 12, 7, 23, 58, 0, 0, time.UTC)}
+	chain := &fakeChain{}
+	e := newEnv(t, path, chain, clk, func(c *Config) { c.MaxPerDay = 1 })
+	if w := e.fund(id(1), id(1)); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	body := e.solved(id(2), id(2))
+	if w := e.do("POST", "/v1/fund", body); w.Code != 429 {
+		t.Fatalf("over the day cap: %d %s", w.Code, w.Body)
+	}
+	clk.t = clk.t.Add(3 * time.Minute) // next UTC day, the 10-minute challenge still valid
+	if w := e.do("POST", "/v1/fund", body); w.Code != 200 {
+		t.Fatalf("the same solution the next day: %d %s", w.Code, w.Body)
+	}
+	if w := e.do("POST", "/v1/fund", strings.Replace(body, id(2), id(2), 1)); w.Code != 409 {
+		t.Fatalf("funded: %d", w.Code)
+	}
+}
+
+// TestReconcile: failed-in-block entries are released, unknown ones with a
+// vault balance become funded, empty ones are kept unless -release-empty,
+// recent ones are left alone; and a running funder's lock stops it.
+func TestReconcile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	clk := &clock{time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)}
+	l, _ := OpenLedger(path, clk.now)
+	for i := 1; i <= 4; i++ {
+		_ = l.Reserve(id(i), 10, 10)
+	}
+	_ = l.Finish(id(1), "unknown", "dHg=", 12) // failed in its block
+	_ = l.Finish(id(2), "unknown", "", 0)      // unknown, vault has coins
+	_ = l.Finish(id(3), "unknown", "", 0)      // unknown, vault empty
+	clk.t = clk.t.Add(time.Hour)
+	_ = l.Reserve(id(5), 10, 10)
+	_ = l.Finish(id(5), "unknown", "", 0) // recent
+	vault := vaultReader{id(2): 1_000_000}
+	var out bytes.Buffer
+	if err := Reconcile(l, vault, "gno.land/r/x/pqvault", 10*time.Minute, false, clk.now, &out); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{id(2): "funded", id(3): "unknown", id(4): "pending", id(5): "unknown"}
+	for k, st := range want {
+		if f, ok := l.Get(k); !ok || f.Status != st {
+			t.Errorf("%s: %+v %v, want %s\n%s", k, f, ok, st, out.String())
+		}
+	}
+	if _, ok := l.Get(id(1)); ok {
+		t.Error("a deposit that failed in its block must be released")
+	}
+	if err := Reconcile(l, vault, "gno.land/r/x/pqvault", 10*time.Minute, true, clk.now, &out); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := l.Get(id(3)); ok {
+		t.Error("-release-empty must release an empty unknown entry")
+	}
+	if f, _ := l.Get(id(5)); f.Status != "unknown" {
+		t.Error("a recent entry was touched")
+	}
+	lk, err := lockState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lk.Close()
+	if _, err := lockState(path); err == nil || !strings.Contains(err.Error(), "locked") {
+		t.Fatalf("a second holder of the state file: %v", err)
+	}
+}
+
+type vaultReader map[string]int64
+
+func (v vaultReader) QEval(_, expr string) (string, error) {
+	id, _ := strconv.Unquote(strings.TrimSuffix(strings.TrimPrefix(expr, "BalanceOf("), ")"))
+	return "(" + strconv.FormatInt(v[id], 10) + " int64)", nil
 }
