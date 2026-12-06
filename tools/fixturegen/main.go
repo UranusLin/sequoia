@@ -327,22 +327,30 @@ func main() {
 	b.authorize("k4_p0", "k4", board, "sa:k4", 0, 0, dl, "post|from a standalone identity")
 	write(filepath.Join(*root, "r/pqboard/fixtures_test.gno"), "pqboard", *chainID, keys, b.out)
 
-	// r/pqconfig fixtures (admin pattern via p/pqadmin): erin is the first
-	// admin and hands the role to k4's standalone identity.
+	// r/pqconfig fixtures (admin pattern via p/pqadmin, role "config"): erin
+	// is the first admin and hands the role to k4's standalone identity. The
+	// test realm also keeps a second Admin, role "operator", held by erin.
 	config := r("pqconfig")
 	c := newGen()
 	k4 := standaloneID(keys["k4"])
+	erin := addrs["erin"]
 	c.bind("erin_bind", "k1", "erin", dl)
 	c.register("k4_register", "k4", dl)
-	c.authorize("erin_set0", "k1", config, "erin", 0, 0, dl, "admin|set-message|hello pq")
-	c.authorize("erin_set0_for_p", "k1", "gno.land/p/"+*ns+"/pqadmin", "erin", 0, 0, dl, "admin|set-message|hello pq")
-	c.authorize("erin_set0_for_appx", "k1", appX, "erin", 0, 0, dl, "admin|set-message|hello pq")
-	c.authorize("k4_offer0", "k4", config, "sa:k4", 0, 0, dl, "admin-offer|"+addrs["frank"])
-	c.authorize("erin_offer1", "k1", config, "erin", 0, 1, dl, "admin-offer|"+k4)
-	c.authorize("k4_accept0_from_frank", "k4", config, "sa:k4", 0, 0, dl, "admin-accept|"+addrs["frank"])
-	c.authorize("k4_accept0", "k4", config, "sa:k4", 0, 0, dl, "admin-accept|"+addrs["erin"])
-	c.authorize("erin_set2", "k1", config, "erin", 0, 2, dl, "admin|set-message|old admin")
-	c.authorize("k4_set1", "k4", config, "sa:k4", 0, 1, dl, "admin|set-message|new admin")
+	c.authorize("erin_set0", "k1", config, "erin", 0, 0, dl, "admin|config|set-message|hello pq")
+	c.authorize("erin_set0_for_p", "k1", "gno.land/p/"+*ns+"/pqadmin", "erin", 0, 0, dl, "admin|config|set-message|hello pq")
+	c.authorize("erin_set0_for_appx", "k1", appX, "erin", 0, 0, dl, "admin|config|set-message|hello pq")
+	c.authorize("k4_offer0", "k4", config, "sa:k4", 0, 0, dl, "admin-offer|config|"+k4)
+	c.authorize("erin_offer1_ops", "k1", config, "erin", 0, 1, dl, "admin-offer|operator|"+k4)
+	c.authorize("erin_offer1", "k1", config, "erin", 0, 1, dl, "admin-offer|config|"+k4)
+	c.authorize("erin_offer2", "k1", config, "erin", 0, 2, dl, "admin-offer|config|"+k4)
+	c.authorize("k4_cancel0", "k4", config, "sa:k4", 0, 0, dl, "admin-cancel|config|"+k4)
+	c.authorize("erin_cancel3", "k1", config, "erin", 0, 3, dl, "admin-cancel|config|"+k4)
+	c.authorize("erin_offer4", "k1", config, "erin", 0, 4, dl, "admin-offer|config|"+k4)
+	c.authorize("k4_accept0_ops", "k4", config, "sa:k4", 0, 0, dl, "admin-accept|operator|"+erin)
+	c.authorize("k4_accept0_from_frank", "k4", config, "sa:k4", 0, 0, dl, "admin-accept|config|"+addrs["frank"])
+	c.authorize("k4_accept0", "k4", config, "sa:k4", 0, 0, dl, "admin-accept|config|"+erin)
+	c.authorize("erin_set5", "k1", config, "erin", 0, 5, dl, "admin|config|set-message|old admin")
+	c.authorize("k4_set1", "k4", config, "sa:k4", 0, 1, dl, "admin|config|set-message|new *admin* <b>x</b> | [l](https://e.x)")
 	write(filepath.Join(*root, "r/pqconfig/fixtures_test.gno"), "pqconfig", *chainID, keys, c.out)
 
 	// r/pqcouncil fixtures: council 0 = erin, frank, k4 (2 of 3); council 1

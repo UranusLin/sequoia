@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"gno.land/p/nt/uassert/v0"
+	"gno.land/p/slhgno/pqadmin"
 	"gno.land/r/slhgno/pqid"
 )
 
@@ -13,21 +14,71 @@ const (
 	mallory = address("g1d4skcmr0wfu47h6lta047h6lta047h6lz9cwc9")
 	appX    = "gno.land/r/slhgno/appx"
 	dl      = int64(1000)
+	newMsg  = "new *admin* <b>x</b> | [l](https://e.x)"
 )
+
+// ops is a second admin role in this realm, used only by the tests, held by
+// the same identity as the "config" role. Its methods run here exactly as
+// the realm's own, so pqid sees this realm as the caller for both.
+var ops *pqadmin.Admin
+
+func initOps(cur realm, id string) { ops = pqadmin.New("operator", id, pqid.IsActive) }
+
+func offerOps(cur realm, newID string, deadline int64, sig []byte) {
+	ops.Offer(auth(cur), pqid.IsActive, newID, deadline, sig)
+}
+
+func acceptOps(cur realm, deadline int64, sig []byte) { ops.Accept(auth(cur), deadline, sig) }
+
+// TestInit: before Init there is no admin; only the deploying account may
+// call Init, directly, once, with an active identity.
+func TestInit(cur realm, t *testing.T) {
+	testing.SetHeight(100)
+	param, k1 := keyOf(t, "k1")
+	e := string(erin)
+
+	// Under gno test init() sees no deployer, so nobody may call Init.
+	uassert.Equal(t, address(""), Deployer())
+	testing.SetRealm(testing.NewUserRealm(erin))
+	uassert.AbortsContains(t, cur, "only the deploying account", func() { Init(cross(cur), e) })
+
+	id, pending := Admin()
+	uassert.Equal(t, "", id+pending)
+	uassert.True(t, strings.Contains(Render(""), "Not initialised"))
+	uassert.AbortsContains(t, cur, "not initialised", func() { SetMessage(cross(cur), "x", dl, nil) })
+	uassert.AbortsContains(t, cur, "not initialised", func() { OfferAdmin(cross(cur), e, dl, nil) })
+	uassert.AbortsContains(t, cur, "not initialised", func() { CancelOffer(cross(cur), dl, nil) })
+	uassert.AbortsContains(t, cur, "not initialised", func() { AcceptAdmin(cross(cur), dl, nil) })
+	uassert.PanicsContains(t, cur, "not initialised", func() { DigestSetMessage("x", dl) })
+
+	// As on a chain, where init() records the deploying account.
+	deployer = erin
+	testing.SetRealm(testing.NewUserRealm(mallory))
+	uassert.AbortsContains(t, cur, "only the deploying account", func() { Init(cross(cur), e) })
+	testing.SetRealm(testing.NewCodeRealm(appX))
+	uassert.AbortsContains(t, cur, "only the deploying account", func() { Init(cross(cur), e) })
+	testing.SetRealm(testing.NewUserRealm(erin))
+	uassert.AbortsContains(t, cur, "is not an active pqid identity", func() { Init(cross(cur), e) }) // not bound yet
+	uassert.AbortsContains(t, cur, "is not an active pqid identity", func() { Init(cross(cur), "<b>x</b>") })
+	pqid.Bind(cross(cur), param, k1, dl, sigOf(t, "erin_bind"))
+	Init(cross(cur), e)
+	uassert.AbortsContains(t, cur, "already initialised", func() { Init(cross(cur), string(mallory)) })
+	id, _ = Admin()
+	uassert.Equal(t, e, id)
+}
 
 // TestAdminThroughP shows that pqid.Authorize, called through the closure
 // that p/pqadmin receives, sees this realm as its caller: a signature made
 // for this realm is accepted, and the same request signed for the /p/
-// package path or for another realm is refused. It then hands the admin
-// role from erin's address-bound identity to k4's standalone identity.
+// package path or for another realm is refused. It checks that a signature
+// for one role cannot be used for another role held by the same identity,
+// cancels an offer, and hands the admin role from erin's address-bound
+// identity to k4's standalone identity. Runs after TestInit.
 func TestAdminThroughP(cur realm, t *testing.T) {
 	testing.SetHeight(100)
-	param, k1 := keyOf(t, "k1")
+	param, _ := keyOf(t, "k1")
 	_, k4 := keyOf(t, "k4")
 	e, sa := string(erin), fxKeys["k4"].id
-	uassert.Equal(t, FirstAdmin, e)
-	testing.SetRealm(testing.NewUserRealm(erin))
-	pqid.Bind(cross(cur), param, k1, dl, sigOf(t, "erin_bind"))
 	testing.SetRealm(testing.NewUserRealm(mallory))
 	pqid.Register(cross(cur), param, k4, dl, sigOf(t, "k4_register"))
 
@@ -45,7 +96,9 @@ func TestAdminThroughP(cur realm, t *testing.T) {
 	uassert.AbortsContains(t, cur, "invalid signature", func() {
 		SetMessage(cross(cur), "hello PQ", dl, sigOf(t, "erin_set0"))
 	})
-	uassert.AbortsContains(t, cur, "one line", func() { SetMessage(cross(cur), "a\nb", dl, sigOf(t, "erin_set0")) })
+	for _, bad := range []string{"a\nb", "a\x00b", "\xff", strings.Repeat("x", MaxMessage+1)} {
+		uassert.AbortsContains(t, cur, "one line of UTF-8", func() { SetMessage(cross(cur), bad, dl, sigOf(t, "erin_set0")) })
+	}
 
 	// Submitted through another realm (a relayer contract), the caller pqid
 	// sees is still this realm, because the closure was built here.
@@ -55,36 +108,73 @@ func TestAdminThroughP(cur realm, t *testing.T) {
 	uassert.Equal(t, uint64(1), pqid.RealmNonceOf(e, selfPath))
 	uassert.Equal(t, uint64(0), pqid.RealmNonceOf(e, appX))
 
-	// Handover: only the admin can offer; only the offered identity can
-	// accept, and its acceptance names the admin it takes over from.
+	// Roles: erin also holds "operator" here. At the same nonce, the offer
+	// signed for one role is refused by the other, in both directions.
 	testing.SetRealm(testing.NewUserRealm(mallory))
+	initOps(cross(cur), e)
+	uassert.AbortsContains(t, cur, "invalid signature", func() { OfferAdmin(cross(cur), sa, dl, sigOf(t, "erin_offer1_ops")) })
+	uassert.AbortsContains(t, cur, "invalid signature", func() { offerOps(cross(cur), sa, dl, sigOf(t, "erin_offer1")) })
+	offerOps(cross(cur), sa, dl, sigOf(t, "erin_offer1_ops"))
+	uassert.Equal(t, sa, ops.Pending())
+	_, pending := Admin()
+	uassert.Equal(t, "", pending) // the config role has no offer
+
+	// Handover: only the admin can offer, only to an active identity; only
+	// the offered identity can accept, naming the admin it takes over from.
 	uassert.AbortsContains(t, cur, "invalid signature", func() {
-		OfferAdmin(cross(cur), string(mallory), dl, sigOf(t, "k4_offer0")) // k4 is not admin yet
+		OfferAdmin(cross(cur), sa, dl, sigOf(t, "k4_offer0")) // k4 is not admin yet
 	})
+	uassert.AbortsContains(t, cur, "is not an active pqid identity", func() { OfferAdmin(cross(cur), string(mallory), dl, sigOf(t, "erin_offer2")) })
+	uassert.AbortsContains(t, cur, "is not an active pqid identity", func() { OfferAdmin(cross(cur), "pq1x", dl, sigOf(t, "erin_offer2")) })
 	uassert.AbortsContains(t, cur, "no pending offer", func() { AcceptAdmin(cross(cur), dl, sigOf(t, "k4_accept0")) })
-	uassert.AbortsContains(t, cur, "another identity", func() { OfferAdmin(cross(cur), e, dl, sigOf(t, "erin_offer1")) })
-	expectDigest(t, DigestOfferAdmin(sa, dl), "erin_offer1")
-	OfferAdmin(cross(cur), sa, dl, sigOf(t, "erin_offer1"))
+	uassert.AbortsContains(t, cur, "no pending offer", func() { CancelOffer(cross(cur), dl, sigOf(t, "erin_cancel3")) })
+	uassert.AbortsContains(t, cur, "another identity", func() { OfferAdmin(cross(cur), e, dl, sigOf(t, "erin_offer2")) })
+	expectDigest(t, DigestOfferAdmin(sa, dl), "erin_offer2")
+	OfferAdmin(cross(cur), sa, dl, sigOf(t, "erin_offer2"))
 	id, pending := Admin()
 	uassert.Equal(t, e, id)
 	uassert.Equal(t, sa, pending)
+
+	// Cancel: only the admin's signature; then nothing can be accepted.
+	expectDigest(t, DigestCancelOffer(dl), "erin_cancel3")
+	uassert.AbortsContains(t, cur, "invalid signature", func() { CancelOffer(cross(cur), dl, sigOf(t, "k4_cancel0")) })
+	CancelOffer(cross(cur), dl, sigOf(t, "erin_cancel3"))
+	_, pending = Admin()
+	uassert.Equal(t, "", pending)
+	uassert.AbortsContains(t, cur, "no pending offer", func() { AcceptAdmin(cross(cur), dl, sigOf(t, "k4_accept0")) })
+	uassert.PanicsContains(t, cur, "no pending offer", func() { DigestCancelOffer(dl) })
+
+	OfferAdmin(cross(cur), sa, dl, sigOf(t, "erin_offer4"))
 	expectDigest(t, DigestAcceptAdmin(dl), "k4_accept0")
+	uassert.AbortsContains(t, cur, "invalid signature", func() {
+		AcceptAdmin(cross(cur), dl, sigOf(t, "k4_accept0_ops")) // k4's acceptance of the operator role
+	})
 	uassert.AbortsContains(t, cur, "invalid signature", func() {
 		AcceptAdmin(cross(cur), dl, sigOf(t, "k4_accept0_from_frank"))
 	})
 	uassert.AbortsContains(t, cur, "invalid signature", func() {
-		AcceptAdmin(cross(cur), dl, sigOf(t, "erin_set2")) // the old admin cannot accept for k4
+		AcceptAdmin(cross(cur), dl, sigOf(t, "erin_set5")) // the old admin cannot accept for k4
 	})
+	uassert.AbortsContains(t, cur, "invalid signature", func() { acceptOps(cross(cur), dl, sigOf(t, "k4_accept0")) })
 	AcceptAdmin(cross(cur), dl, sigOf(t, "k4_accept0"))
 	id, pending = Admin()
 	uassert.Equal(t, sa, id)
 	uassert.Equal(t, "", pending)
+	uassert.Equal(t, e, ops.ID()) // the other role did not move
 
 	// The old admin is out; the new one is in.
 	uassert.AbortsContains(t, cur, "invalid signature", func() {
-		SetMessage(cross(cur), "old admin", dl, sigOf(t, "erin_set2"))
+		SetMessage(cross(cur), "old admin", dl, sigOf(t, "erin_set5"))
 	})
-	SetMessage(cross(cur), "new admin", dl, sigOf(t, "k4_set1"))
-	uassert.Equal(t, "new admin", Message())
-	uassert.True(t, strings.Contains(Render(""), "| admin | `"+sa+"` |"))
+	SetMessage(cross(cur), newMsg, dl, sigOf(t, "k4_set1"))
+	uassert.Equal(t, newMsg, Message())
+
+	// Render escapes everything, including what the admin set.
+	page := Render("")
+	uassert.True(t, strings.Contains(page, "| admin | "+sa+" |"), "admin row")
+	uassert.True(t, strings.Contains(page, "| pending admin | none |"), "pending row")
+	uassert.True(t, strings.Contains(page, `| message | new \*admin\* \<b\>x\</b\> \| \[l\]\(https://e\.x\) |`), "message row")
+	for _, raw := range []string{"<b>", "*admin*", "](https://e.x)", "| [l]"} {
+		uassert.False(t, strings.Contains(page, raw), "rendered raw: "+raw)
+	}
 }

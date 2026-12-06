@@ -74,10 +74,18 @@ mutant r/pqcouncil/render.gno 's/if h, ok := cl.confirmed.Get\(m\).\(int64\); ok
 mutant $C 's/if len\(members\) > maxMembersArg \{/if false \&\& len(members) > maxMembersArg {/' ./r/pqcouncil "pqcouncil: unbounded members argument"
 mutant r/pqcouncil/render.gno 's/sanitize.TableCell\(pr.text\)/pr.text/' ./r/pqcouncil "pqcouncil: proposal text rendered raw"
 
-A=p/pqadmin/pqadmin.gno
-mutant $A 's/auth\(a.pending, deadline, AcceptPayload/auth(a.id, deadline, AcceptPayload/' ./r/pqconfig "pqadmin: accept signed by the old admin"
-mutant $A 's/\tauth\(a.id, deadline, OfferPayload\(newID\), sig\)\n//' ./r/pqconfig "pqadmin: offer without a signature"
-mutant $A 's/AcceptPayload\(a.id\), sig\)/AcceptPayload(""), sig)/' ./r/pqconfig "pqadmin: accept does not name the old admin"
+A=p/pqadmin/pqadmin.gno Q=r/pqconfig/pqconfig.gno
+mutant $A 's/auth\(a.pending, deadline, a.AcceptPayload/auth(a.id, deadline, a.AcceptPayload/' ./r/pqconfig "pqadmin: accept signed by the old admin"
+mutant $A 's/\tauth\(a.id, deadline, a.OfferPayload\(newID\), sig\)\n//' ./r/pqconfig "pqadmin: offer without a signature"
+mutant $A 's/a.AcceptPayload\(a.id\), sig\)/a.AcceptPayload(""), sig)/' ./r/pqconfig "pqadmin: accept does not name the old admin"
+mutant $A 's/\+ a.role \+/+ "config" +/g' ./r/pqconfig "pqadmin: role not signed (signatures move between roles)"
+mutant $A 's/if !isActive\(newID\) \{/if false {/' ./r/pqconfig "pqadmin: offer to an inactive identity"
+mutant $A 's/if !isActive\(id\) \{/if false {/' ./r/pqconfig "pqadmin: first admin not an active identity"
+mutant $A 's/\tauth\(a.id, deadline, a.CancelPayload\(a.pending\), sig\)\n//' ./r/pqconfig "pqadmin: cancel without the admin's signature"
+mutant $Q 's/ \|\| caller.Address\(\) != deployer \{/ {/' ./r/pqconfig "pqconfig: Init by an account other than the deployer"
+mutant $Q 's/if admin != nil \{\n\t\tpanic\("pqconfig: already initialised"\)/if false {\n\t\tpanic("pqconfig: already initialised")/' ./r/pqconfig "pqconfig: Init twice"
+mutant $Q 's/cell\(message\)/message/' ./r/pqconfig "pqconfig: message rendered raw"
+mutant $Q 's/strings.IndexFunc\(msg, isControl\) >= 0/false/' ./r/pqconfig "pqconfig: control characters in the message"
 
 rm -f "$OUT"
 git status --short -- r p

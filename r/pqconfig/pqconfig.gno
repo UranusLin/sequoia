@@ -1,37 +1,60 @@
 // Package pqconfig is an example of p/slhgno/pqadmin: one configuration
 // value whose admin is a pqid identity, not an account key.
 //
-// The first admin is fixed in the source (FirstAdmin), so nobody can claim
-// the role between deployment and first use. Set it to your own pqid ID, a
-// g1 address or a standalone pq1 ID, before deploying. For an address,
-// nobody can act until that address binds a key in pqid; after that, only
-// the bound post-quantum key can. Signed requests may be submitted by anyone.
+// The first admin is set once after deployment, by Init, which only the
+// deploying account may call: init() records the address that deployed the
+// package (the previous realm during package initialisation), and Init
+// refuses any other caller. So nobody can claim the role between deployment
+// and Init, and the source holds no address. Until Init the realm has no
+// admin and every admin call panics. The first admin must be an active pqid
+// identity, a g1 address that has bound a key or a standalone pq1 ID. After
+// Init the deployer's account has no power here; only the admin identity's
+// post-quantum key can act, and signed requests may be submitted by anyone.
 package pqconfig
 
 import (
 	"chain"
+	"chain/runtime"
 	"strings"
+	"unicode/utf8"
 
 	"gno.land/p/nt/markdown/sanitize/v0"
 	"gno.land/p/slhgno/pqadmin"
 	"gno.land/r/slhgno/pqid"
 )
 
-// FirstAdmin is the pqid identity that is admin at deployment. This value
-// is the test address "erin" (testutils.TestAddress); replace it.
-const FirstAdmin = "g1v4exjmjlta047h6lta047h6lta047h6lv8sj8d"
+// Role is the pqadmin role name signed in every admin payload of this realm.
+const Role = "config"
 
 const MaxMessage = 140
 
 var (
 	selfPath string
-	admin    *pqadmin.Admin
+	deployer address        // the account that deployed this package; set in init
+	admin    *pqadmin.Admin // nil until Init
 	message  string
 )
 
 func init(cur realm) {
 	selfPath = cur.PkgPath()
-	admin = pqadmin.New(FirstAdmin)
+	deployer = cur.Previous().Address()
+}
+
+// Init sets the first admin to the active pqid identity firstAdmin. It must
+// be a direct call by the deploying account's master key, and works once.
+func Init(cur realm, firstAdmin string) {
+	caller := cur.Previous()
+	if admin != nil {
+		panic("pqconfig: already initialised")
+	}
+	if !caller.IsUserCall() || deployer == "" || caller.Address() != deployer {
+		panic("pqconfig: only the deploying account may call Init, directly")
+	}
+	if _, _, _, isSession := runtime.GetSessionInfo(); isSession {
+		panic("pqconfig: Init must be signed by the deployer's master key, not a session key")
+	}
+	admin = pqadmin.New(Role, firstAdmin, pqid.IsActive)
+	chain.Emit("PQAdminChanged", "admin", admin.ID())
 }
 
 // auth binds pqid.Authorize to this realm for one call; see pqadmin.
@@ -44,51 +67,106 @@ func auth(cur realm) pqadmin.AuthorizeFunc {
 // SetMessage sets the configuration value; signed by the admin.
 func SetMessage(cur realm, msg string, deadline int64, sig []byte) {
 	action := setAction(msg)
-	key := admin.Authorize(auth(cur), action, deadline, sig)
+	key := mustAdmin().Authorize(auth(cur), action, deadline, sig)
 	message = msg
 	chain.Emit("PQConfigSet", "admin", admin.ID(), "key", key)
 }
 
-// OfferAdmin offers the admin role to newID; signed by the current admin.
+// OfferAdmin offers the admin role to the active identity newID; signed by
+// the current admin.
 func OfferAdmin(cur realm, newID string, deadline int64, sig []byte) {
-	admin.Offer(auth(cur), newID, deadline, sig)
+	mustAdmin().Offer(auth(cur), pqid.IsActive, newID, deadline, sig)
+}
+
+// CancelOffer withdraws the pending offer; signed by the current admin.
+func CancelOffer(cur realm, deadline int64, sig []byte) {
+	mustAdmin().CancelOffer(auth(cur), deadline, sig)
 }
 
 // AcceptAdmin completes a handover; signed by the pending identity.
 func AcceptAdmin(cur realm, deadline int64, sig []byte) {
-	admin.Accept(auth(cur), deadline, sig)
+	mustAdmin().Accept(auth(cur), deadline, sig)
 	chain.Emit("PQAdminChanged", "admin", admin.ID())
 }
 
 // Digest helpers: the pqid message (base64) to sign for each call.
 
 func DigestSetMessage(msg string, deadline int64) string {
-	return pqid.DigestAuthorize(selfPath, admin.ID(), deadline, pqadmin.ActionPayload(setAction(msg)))
+	a := mustAdmin()
+	return pqid.DigestAuthorize(selfPath, a.ID(), deadline, a.ActionPayload(setAction(msg)))
 }
 
 func DigestOfferAdmin(newID string, deadline int64) string {
-	return pqid.DigestAuthorize(selfPath, admin.ID(), deadline, pqadmin.OfferPayload(newID))
+	a := mustAdmin()
+	return pqid.DigestAuthorize(selfPath, a.ID(), deadline, a.OfferPayload(newID))
+}
+
+func DigestCancelOffer(deadline int64) string {
+	a := mustAdmin()
+	if a.Pending() == "" {
+		panic("pqconfig: no pending offer")
+	}
+	return pqid.DigestAuthorize(selfPath, a.ID(), deadline, a.CancelPayload(a.Pending()))
 }
 
 func DigestAcceptAdmin(deadline int64) string {
-	if admin.Pending() == "" {
+	a := mustAdmin()
+	if a.Pending() == "" {
 		panic("pqconfig: no pending offer")
 	}
-	return pqid.DigestAuthorize(selfPath, admin.Pending(), deadline, pqadmin.AcceptPayload(admin.ID()))
+	return pqid.DigestAuthorize(selfPath, a.Pending(), deadline, a.AcceptPayload(a.ID()))
 }
 
-func Admin() (id, pending string) { return admin.ID(), admin.Pending() }
-func Message() string             { return message }
+// Admin returns the admin and pending identities ("" before Init).
+func Admin() (id, pending string) {
+	if admin == nil {
+		return "", ""
+	}
+	return admin.ID(), admin.Pending()
+}
 
+// Deployer returns the account that may call Init.
+func Deployer() address { return deployer }
+
+func Message() string { return message }
+
+func mustAdmin() *pqadmin.Admin {
+	if admin == nil {
+		panic("pqconfig: not initialised; the deployer must call Init")
+	}
+	return admin
+}
+
+// setAction checks msg (one line of UTF-8 without control characters, at
+// most MaxMessage bytes) and returns the action that is signed.
 func setAction(msg string) string {
-	if len(msg) > MaxMessage || strings.ContainsAny(msg, "\n\r") {
-		panic("pqconfig: message must be one line of at most 140 bytes")
+	if len(msg) > MaxMessage || !utf8.ValidString(msg) || strings.IndexFunc(msg, isControl) >= 0 {
+		panic("pqconfig: message must be one line of UTF-8 without control characters, at most 140 bytes")
 	}
 	return "set-message|" + msg
 }
 
+func isControl(r rune) bool { return r < 0x20 || r == 0x7f }
+
+// Render prints every value through sanitize.TableCell: the identity IDs
+// can only be pqid IDs (checked active when set), but nothing on this page
+// is printed raw, so not even the admin can inject markdown or HTML.
 func Render(path string) string {
-	return "# pqconfig\n\nAn example of the `pqadmin` package: the admin is a pqid identity.\n\n" +
-		"| | |\n|---|---|\n| admin | `" + admin.ID() + "` |\n| pending admin | `" + admin.Pending() + "` |\n" +
-		"| message | " + sanitize.TableCell(message) + " |\n"
+	var b strings.Builder
+	b.WriteString("# pqconfig\n\nAn example of the `pqadmin` package: the admin is a pqid identity (role `" + Role + "`).\n\n")
+	if admin == nil {
+		b.WriteString("Not initialised: the deploying account has not called `Init` yet, so there is no admin.\n")
+		return b.String()
+	}
+	pending := "none"
+	if admin.Pending() != "" {
+		pending = cell(admin.Pending())
+	}
+	b.WriteString("| | |\n|---|---|\n")
+	b.WriteString("| admin | " + cell(admin.ID()) + " |\n")
+	b.WriteString("| pending admin | " + pending + " |\n")
+	b.WriteString("| message | " + cell(message) + " |\n")
+	return b.String()
 }
+
+func cell(s string) string { return sanitize.TableCell(s) }
