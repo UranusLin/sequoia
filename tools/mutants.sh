@@ -65,6 +65,14 @@ mutant $C 's/"approve\|" \+ strconv.Itoa\(c\) \+ "\|" \+ strconv.Itoa\(p\)/"appr
 mutant $C 's/if pr.approvals.Has\(id\) \{/if false \&\& pr.approvals.Has(id) {/' ./r/pqcouncil "pqcouncil: duplicate approval reaches pqid"
 mutant $C 's/if !contains\(cl.members, id\) \{/if false {/' ./r/pqcouncil "pqcouncil: non-member approval"
 mutant $C 's/if contains\(ids\[:i\], id\) \{/if false \&\& contains(ids[:i], id) {/' ./r/pqcouncil "pqcouncil: duplicate council member"
+mutant $C 's/\t_, key := pqid.Authorize\(cross\(cur\), id, deadline, payload, sig\)/\tkey := "unsigned"/' ./r/pqcouncil "pqcouncil: proposal without the member's signature"
+mutant $C 's/if !contains\(cl.members, id\) \{\n\t\tpanic\("pqcouncil: " \+ quote\(id\) \+ " is not a member of council " \+ strconv.Itoa\(c\)\)\n\t\}\n\t_, key := pqid.Authorize\(cross\(cur\), id, deadline, payload/if false {\n\t}\n\t_, key := pqid.Authorize(cross(cur), id, deadline, payload/' ./r/pqcouncil "pqcouncil: non-member proposal"
+mutant $C 's/return "propose\|" \+ strconv.Itoa\(c\) \+ "\|" \+ text/return "propose|0|" + text/' ./r/pqcouncil "pqcouncil: council number not in the proposal signature"
+mutant $C 's/\tpr.approvals.Set\(id, key\)\n\tif !cl.confirmed/\tif pr.n >= 0 \&\& id != pr.proposer { pr.approvals.Set(id, key) }\n\tif !cl.confirmed/' ./r/pqcouncil "pqcouncil: proposing does not count as approval"
+mutant r/pqcouncil/render.gno 's/if cl.confirmed.Size\(\) == len\(cl.members\) \{/if true {/' ./r/pqcouncil "pqcouncil: council shown confirmed before its members sign"
+mutant r/pqcouncil/render.gno 's/if h, ok := cl.confirmed.Get\(m\).\(int64\); ok \{/if h, ok := int64(0), true; ok {/' ./r/pqcouncil "pqcouncil: listed member shown as confirmed"
+mutant $C 's/if len\(members\) > maxMembersArg \{/if false \&\& len(members) > maxMembersArg {/' ./r/pqcouncil "pqcouncil: unbounded members argument"
+mutant r/pqcouncil/render.gno 's/sanitize.TableCell\(pr.text\)/pr.text/' ./r/pqcouncil "pqcouncil: proposal text rendered raw"
 
 A=p/pqadmin/pqadmin.gno
 mutant $A 's/auth\(a.pending, deadline, AcceptPayload/auth(a.id, deadline, AcceptPayload/' ./r/pqconfig "pqadmin: accept signed by the old admin"

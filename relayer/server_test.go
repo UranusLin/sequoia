@@ -337,7 +337,7 @@ func TestHealthAndConfigShowNoSecrets(t *testing.T) {
 	}
 	w := do(s.Handler(), "GET", "/v1/config", "")
 	var pc publicConfig
-	if err := json.Unmarshal(w.Body.Bytes(), &pc); err != nil || len(pc.Allowlist) != 7 || pc.Realms["pqboard"] != "gno.land/r/ns/pqboard" {
+	if err := json.Unmarshal(w.Body.Bytes(), &pc); err != nil || len(pc.Allowlist) != 8 || pc.Realms["pqboard"] != "gno.land/r/ns/pqboard" {
 		t.Fatalf("config: %s", w.Body)
 	}
 }

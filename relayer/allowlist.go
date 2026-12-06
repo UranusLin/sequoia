@@ -71,6 +71,8 @@ func DefaultAllowlist() []Entry {
 			id, {Name: "docHash", Type: argHash}, {Name: "note", Type: argText, Max: 140}, dl, sig}},
 		{Realm: "pqvault", Func: "Withdraw", GasWanted: 90_000_000, Args: []ArgSpec{
 			id, {Name: "to", Type: argAddress}, {Name: "amount", Type: argInt}, dl, sig}},
+		{Realm: "pqcouncil", Func: "Propose", GasWanted: 90_000_000, Args: []ArgSpec{
+			{Name: "council", Type: argInt}, id, {Name: "text", Type: argText, Min: 1, Max: 280}, dl, sig}},
 		{Realm: "pqcouncil", Func: "Approve", GasWanted: 90_000_000, Args: []ArgSpec{
 			{Name: "council", Type: argInt}, {Name: "proposal", Type: argInt}, id, dl, sig}},
 	}

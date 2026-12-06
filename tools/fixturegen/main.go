@@ -346,19 +346,24 @@ func main() {
 	write(filepath.Join(*root, "r/pqconfig/fixtures_test.gno"), "pqconfig", *chainID, keys, c.out)
 
 	// r/pqcouncil fixtures: council 0 = erin, frank, k4 (2 of 3); council 1
-	// = erin, k4 (1 of 2). Proposals 0, 1 in council 0; 2 in council 1 with
-	// the same text as 0.
+	// = erin, k4 (2 of 2); council 2 = erin, frank (1 of 2). Proposals: 0 by
+	// erin and 1 by k4 in council 0; 2 by erin in council 1 with the same
+	// text as 0; 3 by frank in council 2. Nonces count per identity across
+	// proposals and approvals in this realm.
 	councilPath := r("pqcouncil")
 	m := newGen()
 	text0 := "Adopt SLH-DSA | for the treasury *now*"
 	m.bind("erin_bind", "k1", "erin", dl)
 	m.bind("frank_bind", "k3", "frank", dl)
 	m.register("k4_register", "k4", dl)
-	m.authorize("erin_c0p0", "k1", councilPath, "erin", 0, 0, dl, "approve|0|0|"+text0)
+	m.authorize("erin_propose_c0", "k1", councilPath, "erin", 0, 0, dl, "propose|0|"+text0)
 	m.authorize("k4_c0p0", "k4", councilPath, "sa:k4", 0, 0, dl, "approve|0|0|"+text0)
 	m.authorize("frank_c0p0", "k3", councilPath, "frank", 0, 0, dl, "approve|0|0|"+text0)
+	m.authorize("k4_propose_c0", "k4", councilPath, "sa:k4", 0, 1, dl, "propose|0|Second resolution")
 	m.authorize("erin_c0p1", "k1", councilPath, "erin", 0, 1, dl, "approve|0|1|Second resolution")
-	m.authorize("erin_c1p2", "k1", councilPath, "erin", 0, 2, dl, "approve|1|2|"+text0)
+	m.authorize("erin_propose_c1", "k1", councilPath, "erin", 0, 2, dl, "propose|1|"+text0)
+	m.authorize("k4_c1p2", "k4", councilPath, "sa:k4", 0, 2, dl, "approve|1|2|"+text0)
+	m.authorize("frank_propose_c2", "k3", councilPath, "frank", 0, 0, dl, "propose|2|Solo resolution")
 	write(filepath.Join(*root, "r/pqcouncil/fixtures_test.gno"), "pqcouncil", *chainID, keys, m.out)
 }
 

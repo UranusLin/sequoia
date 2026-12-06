@@ -42,6 +42,7 @@ func TestAllowlistAccepts(t *testing.T) {
 		{"pqnotary", "Attest", []string{testSID, strings.Repeat("ab", 32), "", "9", sig}},
 		{"pqvault", "Withdraw", []string{testSID, testAddr, "1000", "9", sig}},
 		{"pqcouncil", "Approve", []string{"0", "3", testSID, "9", sig}},
+		{"pqcouncil", "Propose", []string{"0", testSID, "Adopt | *this*", "9", sig}},
 	}
 	for _, c := range ok {
 		got, err := v.Check(c.realm, c.fn, c.args)
@@ -84,6 +85,9 @@ func TestAllowlistRefuses(t *testing.T) {
 		{"negative deadline", "pqboard", "Post", []string{testSID, "hi", "-1", sig}, 400},
 		{"leading zero", "pqboard", "Post", []string{testSID, "hi", "01", sig}, 400},
 		{"int overflow", "pqcouncil", "Approve", []string{"99999999999999999999", "0", testSID, "1", sig}, 400},
+		{"propose: empty text", "pqcouncil", "Propose", []string{"0", testSID, "", "1", sig}, 400},
+		{"propose: text over 280 bytes", "pqcouncil", "Propose", []string{"0", testSID, strings.Repeat("t", 281), "1", sig}, 400},
+		{"propose: line break", "pqcouncil", "Propose", []string{"0", testSID, "a\nb", "1", sig}, 400},
 		{"bad address", "pqvault", "Withdraw", []string{testSID, "g1short", "1", "1", sig}, 400},
 		{"id as address", "pqvault", "Withdraw", []string{testSID, testSID, "1", "1", sig}, 400},
 	}
