@@ -1,0 +1,323 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fakeChain records calls in order. gate, if set, blocks each Submit until
+// a value arrives, so tests can hold the worker.
+type fakeChain struct {
+	mu       sync.Mutex
+	calls    []string
+	running  int
+	maxRun   int
+	gate     chan struct{}
+	fail     string // simulated realm panic
+	simulate []bool
+}
+
+func (f *fakeChain) Submit(_ context.Context, c *Checked, simulate bool) (Result, error) {
+	f.mu.Lock()
+	f.running++
+	f.maxRun = max(f.maxRun, f.running)
+	f.calls = append(f.calls, c.Args[1])
+	f.simulate = append(f.simulate, simulate)
+	f.mu.Unlock()
+	if f.gate != nil {
+		<-f.gate
+	}
+	f.mu.Lock()
+	f.running--
+	f.mu.Unlock()
+	if f.fail != "" {
+		return Result{GasUsed: 49_000_000, Error: f.fail}, nil
+	}
+	return Result{TxHash: "aGFzaA==", Height: 7, GasUsed: 54_000_000, Broadcast: true, UgnotSpent: 1_100_000}, nil
+}
+
+func (f *fakeChain) Address() string         { return testAddr }
+func (f *fakeChain) Balance() (int64, error) { return 5_000_000, nil }
+func (f *fakeChain) Height() (int64, error)  { return 42, nil }
+
+func testConfig() Config {
+	c, err := LoadConfig(func(string) string { return "" })
+	if err != nil {
+		panic(err)
+	}
+	c.Realms = testRealms
+	c.IPBurst, c.IPPerMin = 100, 100
+	c.GlobalBurst, c.GlobalPerMin = 100, 100
+	return c
+}
+
+func newTestServer(t *testing.T, cfg Config, chain *fakeChain) (*Server, *bytes.Buffer) {
+	t.Helper()
+	v, err := NewValidator(DefaultAllowlist(), cfg.Realms, cfg.Allow128f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := &bytes.Buffer{}
+	clk := newClock()
+	q := NewQueue(chain, cfg.QueueSize, cfg.Simulate)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go q.Run(ctx)
+	s := NewServer(cfg, DefaultAllowlist(), v,
+		NewRateLimiter(clk.now, cfg.IPPerMin, cfg.IPBurst, cfg.GlobalPerMin, cfg.GlobalBurst),
+		NewBudget(clk.now, cfg.DailyGas, cfg.DailyUgnot), q, chain,
+		slog.New(slog.NewJSONHandler(logs, nil)), clk.now)
+	return s, logs
+}
+
+func postBody(text string) string {
+	b, _ := json.Marshal(relayRequest{Realm: "pqboard", Func: "Post", Args: []string{testSID, text, "100", b64n(sigSize128)}})
+	return string(b)
+}
+
+func do(h http.Handler, method, path, body string, hdr ...string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.RemoteAddr = "203.0.113.9:5555"
+	for i := 0; i+1 < len(hdr); i += 2 {
+		r.Header.Set(hdr[i], hdr[i+1])
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestRelayOK(t *testing.T) {
+	chain := &fakeChain{}
+	s, logs := newTestServer(t, testConfig(), chain)
+	w := do(s.Handler(), "POST", "/v1/relay", postBody("hi"))
+	if w.Code != 200 {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	var res Result
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || res.TxHash == "" || res.GasUsed != 54_000_000 {
+		t.Fatalf("result %s", w.Body)
+	}
+	if len(chain.simulate) != 1 || !chain.simulate[0] {
+		t.Fatal("simulation is on by default")
+	}
+	// Logs carry sizes and the identity, never the 10 KB signature.
+	if strings.Contains(logs.String(), b64n(sigSize128)[:200]) || !strings.Contains(logs.String(), testSID) ||
+		!strings.Contains(logs.String(), "10476") {
+		t.Fatalf("logs: %s", logs)
+	}
+	if st := s.budget.Status(); st.GasUsed != 54_000_000 || st.UgnotSpent != 1_100_000 {
+		t.Fatalf("budget not settled: %+v", st)
+	}
+}
+
+func TestRelayChainFailure(t *testing.T) {
+	chain := &fakeChain{fail: "pqid: signature does not verify"}
+	s, _ := newTestServer(t, testConfig(), chain)
+	w := do(s.Handler(), "POST", "/v1/relay", postBody("hi"))
+	if w.Code != 422 || !strings.Contains(w.Body.String(), "signature does not verify") {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	if st := s.budget.Status(); st.GasUsed != 0 || st.UgnotSpent != 0 {
+		t.Fatalf("a call refused in simulation spends nothing: %+v", st)
+	}
+}
+
+func TestRelayRejections(t *testing.T) {
+	cfg := testConfig()
+	s, _ := newTestServer(t, cfg, &fakeChain{})
+	h := s.Handler()
+	cases := []struct {
+		name, body string
+		status     int
+	}{
+		{"not allowlisted", `{"realm":"pqvault","func":"Deposit","args":["` + testSID + `"]}`, 403},
+		{"send field", `{"realm":"pqboard","func":"Post","args":[],"send":"1ugnot"}`, 400},
+		{"numbers not strings", `{"realm":"pqcouncil","func":"Approve","args":[0,0]}`, 400},
+		{"not json", `hello`, 400},
+		{"too large", `{"realm":"pqboard","func":"Post","args":["` + strings.Repeat("a", 70_000) + `"]}`, 413},
+	}
+	for _, c := range cases {
+		if w := do(h, "POST", "/v1/relay", c.body); w.Code != c.status {
+			t.Errorf("%s: status %d, want %d: %s", c.name, w.Code, c.status, w.Body)
+		}
+	}
+	// Chunked body without Content-Length is cut by MaxBytesReader.
+	r := httptest.NewRequest("POST", "/v1/relay", io.MultiReader(strings.NewReader(`{"realm":"`), strings.NewReader(strings.Repeat("a", 70_000))))
+	r.ContentLength = -1
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 413 {
+		t.Errorf("chunked oversized body: %d", w.Code)
+	}
+}
+
+func TestLargestValidBodyFits(t *testing.T) {
+	cfg := testConfig()
+	cfg.Allow128f = true
+	s, _ := newTestServer(t, cfg, &fakeChain{})
+	big := b64n(sigSize128f)
+	b, _ := json.Marshal(relayRequest{Realm: testRealms["pqid"], Func: "Rotate",
+		Args: []string{testSID, param128f, b64n(pkSize), "9223372036854775807", big, big}})
+	if int64(len(b)) > cfg.MaxBodyBytes {
+		t.Fatalf("a two-signature 128f Rotate (%d bytes) exceeds the default body cap", len(b))
+	}
+	if w := do(s.Handler(), "POST", "/v1/relay", string(b)); w.Code != 200 {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+}
+
+func TestRelayRateLimit429(t *testing.T) {
+	cfg := testConfig()
+	cfg.IPBurst, cfg.IPPerMin = 2, 1
+	s, _ := newTestServer(t, cfg, &fakeChain{})
+	h := s.Handler()
+	for i := range 2 {
+		if w := do(h, "POST", "/v1/relay", postBody("hi")); w.Code != 200 {
+			t.Fatalf("request %d: %d", i, w.Code)
+		}
+	}
+	w := do(h, "POST", "/v1/relay", postBody("hi"))
+	if w.Code != 429 || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("status %d, Retry-After %q", w.Code, w.Header().Get("Retry-After"))
+	}
+	// Another client is not affected; with TrustProxy off, X-Forwarded-For is ignored.
+	if w := do(h, "POST", "/v1/relay", postBody("hi"), "X-Forwarded-For", "198.51.100.1"); w.Code != 429 {
+		t.Fatalf("spoofed X-Forwarded-For must not reset the limit: %d", w.Code)
+	}
+	s.cfg.TrustProxy = true
+	if w := do(h, "POST", "/v1/relay", postBody("hi"), "X-Forwarded-For", "198.51.100.1"); w.Code != 200 {
+		t.Fatalf("behind a trusted proxy, the forwarded client has its own bucket: %d", w.Code)
+	}
+}
+
+func TestRelayBudget429(t *testing.T) {
+	cfg := testConfig()
+	cfg.DailyGas = 100_000_000 // one Post reserves 90 M
+	s, _ := newTestServer(t, cfg, &fakeChain{})
+	h := s.Handler()
+	if w := do(h, "POST", "/v1/relay", postBody("hi")); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	w := do(h, "POST", "/v1/relay", postBody("hi"))
+	if w.Code != 429 || !strings.Contains(w.Body.String(), "budget") {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+}
+
+// TestQueueOrder holds the worker, queues calls, and checks they run one at
+// a time, in arrival order, and that a full queue answers 429.
+func TestQueueOrder(t *testing.T) {
+	cfg := testConfig()
+	cfg.QueueSize = 3
+	chain := &fakeChain{gate: make(chan struct{})}
+	s, _ := newTestServer(t, cfg, chain)
+	h := s.Handler()
+
+	var wg sync.WaitGroup
+	codes := make([]int, 4)
+	send := func(i int) {
+		defer wg.Done()
+		codes[i] = do(h, "POST", "/v1/relay", postBody(string(rune('a'+i)))).Code
+	}
+	wg.Add(1)
+	go send(0)
+	waitFor(t, func() bool { chain.mu.Lock(); defer chain.mu.Unlock(); return len(chain.calls) == 1 })
+	for i := 1; i <= 3; i++ { // fill the queue (size 3) while "a" runs
+		wg.Add(1)
+		go send(i)
+		waitFor(t, func() bool { return s.queue.Len() == i })
+	}
+	if w := do(h, "POST", "/v1/relay", postBody("overflow")); w.Code != 429 {
+		t.Fatalf("full queue: %d", w.Code)
+	}
+	for range 4 {
+		chain.gate <- struct{}{}
+	}
+	wg.Wait()
+	if got := strings.Join(chain.calls, ""); got != "abcd" {
+		t.Fatalf("order %q, want abcd", got)
+	}
+	if chain.maxRun != 1 {
+		t.Fatalf("%d submissions ran at once", chain.maxRun)
+	}
+	for i, c := range codes {
+		if c != 200 {
+			t.Fatalf("request %d: %d", i, c)
+		}
+	}
+}
+
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	for range 200 {
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("timed out")
+}
+
+func TestCORS(t *testing.T) {
+	cfg := testConfig()
+	cfg.AllowedOrigins = []string{"https://demo.example"}
+	s, _ := newTestServer(t, cfg, &fakeChain{})
+	h := s.Handler()
+	w := do(h, "OPTIONS", "/v1/relay", "", "Origin", "https://demo.example")
+	if w.Code != 204 || w.Header().Get("Access-Control-Allow-Origin") != "https://demo.example" {
+		t.Fatalf("allowed preflight: %d %v", w.Code, w.Header())
+	}
+	w = do(h, "OPTIONS", "/v1/relay", "", "Origin", "https://evil.example")
+	if w.Code != 403 || w.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("other origin: %d %v", w.Code, w.Header())
+	}
+	w = do(h, "GET", "/v1/config", "", "Origin", "https://evil.example")
+	if w.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatal("no CORS header for another origin")
+	}
+	if _, err := LoadConfig(func(k string) string {
+		if k == "RELAYER_ALLOWED_ORIGINS" {
+			return "*"
+		}
+		return ""
+	}); err == nil {
+		t.Fatal(`"*" must be refused`)
+	}
+}
+
+func TestHealthAndConfigShowNoSecrets(t *testing.T) {
+	const mnemonic = "secret words that must never appear anywhere in any response at all"
+	env := map[string]string{"RELAYER_MNEMONIC": mnemonic, "RELAYER_KEY_PASSWORD": "hunter2"}
+	ks := LoadKeySource(func(k string) string { return env[k] }, func(k string) error { delete(env, k); return nil })
+	if ks.Mnemonic != mnemonic || len(env) != 0 {
+		t.Fatalf("key variables must be read, then removed from the environment: %v", env)
+	}
+	s, _ := newTestServer(t, testConfig(), &fakeChain{})
+	for _, p := range []string{"/v1/health", "/v1/config"} {
+		w := do(s.Handler(), "GET", p, "")
+		if w.Code != 200 {
+			t.Fatalf("%s: %d", p, w.Code)
+		}
+		body := w.Body.String()
+		if strings.Contains(body, "secret words") || strings.Contains(body, "hunter2") {
+			t.Fatalf("%s leaks a secret", p)
+		}
+		if !strings.Contains(body, testAddr) {
+			t.Fatalf("%s: no relayer address: %s", p, body)
+		}
+	}
+	w := do(s.Handler(), "GET", "/v1/config", "")
+	var pc publicConfig
+	if err := json.Unmarshal(w.Body.Bytes(), &pc); err != nil || len(pc.Allowlist) != 7 || pc.Realms["pqboard"] != "gno.land/r/ns/pqboard" {
+		t.Fatalf("config: %s", w.Body)
+	}
+}
