@@ -107,7 +107,14 @@ describe('proof of work for Register', () => {
       powChallenge(subject: string): Promise<{ challenge: string; difficulty: number; expiresAt: number }>;
     };
     let subject = '';
+    // What reached the node and the relayer, in order.
+    const calls: string[] = [];
+    withRelayer.eval = async (realm, expr) => {
+      if (/^Digest/.test(expr)) calls.push('digest');
+      return chain.eval(realm, expr);
+    };
     withRelayer.powChallenge = async (s) => {
+      calls.push('challenge');
       subject = s;
       return { challenge: toB64(new TextEncoder().encode('tok')), difficulty: 8, expiresAt: 0 };
     };
@@ -134,6 +141,8 @@ describe('proof of work for Register', () => {
     );
     expect(subject).toBe(toB64(s.pk));
     // The proof of work is over before the bytes to sign are fetched.
+    expect(calls).toEqual(['challenge', 'digest']);
+    expect(steps).toContain('pow');
     expect(steps.lastIndexOf('pow')).toBeLessThan(steps.indexOf('digest'));
     expect(steps.indexOf('digest')).toBeLessThan(steps.indexOf('sign'));
     expect(steps.indexOf('sign')).toBeLessThan(steps.indexOf('relay'));

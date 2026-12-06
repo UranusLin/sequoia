@@ -159,7 +159,7 @@ gomutant $S 's/if !registryActions\[action\] \|\| yes \{/if true {/' tools/pqsig
 G=relayer/internal/guard/pow.go R=relayer/server.go F=relayer/cmd/funder/main.go
 gomutant $G 's/if !hmac.Equal\(token\[macStart:\], p.mac\(token\[:macStart\]\)\) \{/if false {/' relayer "pow: forged or foreign challenge accepted"
 gomutant $G 's/if !hmac.Equal\(token\[11:43\], h\[:\]\) \{/if false \&\& !hmac.Equal(token[11:43], h[:]) {/' relayer "pow: challenge not bound to the public key"
-gomutant $G 's/if u, seen := p.used\[id\]; seen \{\n\t\tif !u.free \{/if u, seen := p.used[id]; seen {\n\t\tif false {/; s/seen \&\& !u.free \{/false \&\& seen {/' relayer "pow: challenge reusable"
+gomutant $G 's/if u, seen := p.used\[id\]; seen \{\n\t\tif !u.free \{/if u, seen := p.used[id]; seen {\n\t\tif false {/; s/seen \&\& !u.free \{/false \&\& seen \&\& !u.free {/' relayer "pow: challenge reusable"
 gomutant $G 's/if p.now\(\).Unix\(\) > tokenExpiry\(token\) \{/if false {/' relayer "pow: expired challenge accepted"
 gomutant $G 's/ok \&\& !u.free \&\& !u.refunded \{/ok \&\& !u.free {/' relayer "pow: a solution refunded more than once"
 gomutant $G 's/if int\(token\[2\]\) < p.difficulty \{/if false {/' relayer "pow: easier challenge accepted"

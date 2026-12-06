@@ -1,0 +1,26 @@
+{
+  "chainId": "sequoia-inert",
+  "rpc": "http://127.0.0.1:37657",
+  "deployer": "g1etgp02ug2u3ffxrr5nyt36nsel9xrs98zhygwt",
+  "namespace": "g1etgp02ug2u3ffxrr5nyt36nsel9xrs98zhygwt",
+  "updated": "2026-12-06T22:38:09Z",
+  "gasPrice": "1 ugnot per 1000 gas",
+  "packages": [
+    {"dir": "p/slhdsa", "path": "gno.land/p/g1etgp02ug2u3ffxrr5nyt36nsel9xrs98zhygwt/slhdsa", "txHash": "e45UFmsHxkCBtY4IRzwDXTwrmla16d1b3tSlNyFUYiw=", "height": 5, "gasWanted": 41000000, "gasUsed": 26254855, "fee": "45100ugnot", "storageDeltaBytes": null, "storageFee": ""},
+    {"dir": "p/pqadmin", "path": "gno.land/p/g1etgp02ug2u3ffxrr5nyt36nsel9xrs98zhygwt/pqadmin", "txHash": "AMdck8GIrKQ7PTLFXcNYoKZPTS7wqtMPivpxtuRdMGM=", "height": 7, "gasWanted": 20000000, "gasUsed": 12554397, "fee": "22000ugnot", "storageDeltaBytes": null, "storageFee": ""},
+    {"dir": "r/pqid", "path": "gno.land/r/g1etgp02ug2u3ffxrr5nyt36nsel9xrs98zhygwt/pqid", "txHash": "gHDpSUXCeBhPw3cJfBUjropHxlKYFwLKW43rh9QKJBM=", "height": 9, "gasWanted": 84000000, "gasUsed": 50544737, "fee": "92400ugnot", "storageDeltaBytes": null, "storageFee": ""},
+    {"dir": "r/pqvault", "path": "gno.land/r/g1etgp02ug2u3ffxrr5nyt36nsel9xrs98zhygwt/pqvault", "txHash": "Kzls6LbZGA65atbObHscJtijQz0NqnMX1AokDDULPUA=", "height": 11, "gasWanted": 37000000, "gasUsed": 16046276, "fee": "40700ugnot", "storageDeltaBytes": null, "storageFee": ""},
+    {"dir": "r/pqnotary", "path": "gno.land/r/g1etgp02ug2u3ffxrr5nyt36nsel9xrs98zhygwt/pqnotary", "txHash": "yaaMjF6ZMKCZ6iwS83DxES0lJdHBei1pJZBxW3MFDGk=", "height": 15, "gasWanted": 27000000, "gasUsed": 10257689, "fee": "29700ugnot", "storageDeltaBytes": null, "storageFee": ""},
+    {"dir": "r/pqboard", "path": "gno.land/r/g1etgp02ug2u3ffxrr5nyt36nsel9xrs98zhygwt/pqboard", "txHash": "AHA1dKZdjazxyIv/0XDY+F1H0oT/6jvqQxy9e4CzetI=", "height": 17, "gasWanted": 25000000, "gasUsed": 8457038, "fee": "27500ugnot", "storageDeltaBytes": null, "storageFee": ""},
+    {"dir": "r/pqconfig", "path": "gno.land/r/g1etgp02ug2u3ffxrr5nyt36nsel9xrs98zhygwt/pqconfig", "txHash": "jPb2kq8ne6JPnTNs4UXVH4VDrR799Ym3ZYwroM4xveU=", "height": 19, "gasWanted": 28000000, "gasUsed": 10801205, "fee": "30800ugnot", "storageDeltaBytes": null, "storageFee": ""},
+    {"dir": "r/pqcouncil", "path": "gno.land/r/g1etgp02ug2u3ffxrr5nyt36nsel9xrs98zhygwt/pqcouncil", "txHash": "+SZnbxpqsq8ycD2XZpyhNK5zVGU/ufkQBxemWD7ewCg=", "height": 21, "gasWanted": 42000000, "gasUsed": 20211985, "fee": "46200ugnot", "storageDeltaBytes": null, "storageFee": ""}
+  ],
+  "calls": [
+    {"call": "register-a", "subject": "pq1f756c2fcdd7f8cc8a46375498b629145975e5f2be880d2c5fe0b7dd8f85fa792", "txHash": "oZyh8RrARt7HkR4Y6lDhtZak7dT57V/dMcOdW1M/EkM=", "height": 23, "gasWanted": 67911611, "gasUsed": 50415548, "fee": "74703ugnot", "storageDeltaBytes": 3806, "storageFee": "380600ugnot"},
+    {"call": "register-b", "subject": "pq1859023639ac494741847023e15196b69d385bb70465dd4d78d5f5082d542495f", "txHash": "BzR2PBOUWPLEfcs3b2751Sg6zZvwv97/cgYC/xyb2TA=", "height": 24, "gasWanted": 67911611, "gasUsed": 52060355, "fee": "74703ugnot", "storageDeltaBytes": 4804, "storageFee": "480400ugnot"},
+    {"call": "init", "subject": "gno.land/r/g1etgp02ug2u3ffxrr5nyt36nsel9xrs98zhygwt/pqconfig", "txHash": "h5y7jxXjBTg7mlCXSL7j4cc8ToZP6ORa/A+U2+uC14o=", "height": 25, "gasWanted": 8046541, "gasUsed": 6189637, "fee": "8852ugnot", "storageDeltaBytes": 1052, "storageFee": "105200ugnot"},
+    {"call": "council", "subject": "0", "txHash": "XzRnFwSfRox89WBCln/ffN2YuwRXoVfrgEQjlKLQfQI=", "height": 26, "gasWanted": 9677296, "gasUsed": 7444074, "fee": "10646ugnot", "storageDeltaBytes": 4149, "storageFee": "414900ugnot"}
+  ],
+  "realms": {"pqid": "gno.land/r/g1etgp02ug2u3ffxrr5nyt36nsel9xrs98zhygwt/pqid", "pqboard": "gno.land/r/g1etgp02ug2u3ffxrr5nyt36nsel9xrs98zhygwt/pqboard", "pqvault": "gno.land/r/g1etgp02ug2u3ffxrr5nyt36nsel9xrs98zhygwt/pqvault", "pqnotary": "gno.land/r/g1etgp02ug2u3ffxrr5nyt36nsel9xrs98zhygwt/pqnotary", "pqcouncil": "gno.land/r/g1etgp02ug2u3ffxrr5nyt36nsel9xrs98zhygwt/pqcouncil", "pqconfig": "gno.land/r/g1etgp02ug2u3ffxrr5nyt36nsel9xrs98zhygwt/pqconfig"},
+  "demo": {"identityA": "pq1f756c2fcdd7f8cc8a46375498b629145975e5f2be880d2c5fe0b7dd8f85fa792", "identityB": "pq1859023639ac494741847023e15196b69d385bb70465dd4d78d5f5082d542495f", "council": 0, "pqconfigAdmin": "pq1f756c2fcdd7f8cc8a46375498b629145975e5f2be880d2c5fe0b7dd8f85fa792"}
+}
