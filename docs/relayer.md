@@ -73,18 +73,22 @@ Built in (from the realm code; `relayer/allowlist.go`):
 | `pqboard.Post` | `id, text, deadline, sig` | 90 M |
 | `pqnotary.Attest` | `id, docHash, note, deadline, sig` | 90 M |
 | `pqvault.Withdraw` | `id, to, amount, deadline, sig` | 90 M |
+| `pqcouncil.Propose` | `council, id, text, deadline, sig` | 90 M |
 | `pqcouncil.Approve` | `council, proposal, id, deadline, sig` | 90 M |
 
 Argument checks (cheap pre-filters; the realm still checks everything itself):
 `paramSet` is `SLH-DSA-SHA2-128s` (and `-128f` only with `RELAYER_ALLOW_128F=true`); public keys are
 canonical base64 of exactly 32 bytes; signatures are canonical base64 of exactly 7,856 bytes (17,088 with
-128f), length checked before decoding; IDs are `pq1` + 40 hex digits or a `g1` address; `to` is a `g1`
+128f), length checked before decoding; IDs are `pq1` + 64 hex digits or a `g1` address; `to` is a `g1`
 address; integers are canonical non-negative decimal int64; `docHash` is 64 lower-case hex digits; board
-text is 1-280 bytes and notary notes 0-140 bytes of UTF-8 without control characters.
+posts and council proposals are 1-280 bytes and notary notes 0-140 bytes of UTF-8 without control
+characters. The relayer does not check deadlines; the realm refuses one that has passed or is more than
+28,800 blocks ahead (`pqid.MaxDeadlineWindow`), in simulation, at no cost to the relayer.
 
 Not on the list, deliberately: `pqid.Bind` (needs the user's own account key anyway), `pqid.Authorize`
-(only realms may call it), `pqvault.Deposit` (moves coins), `pqcouncil.NewCouncil`/`Propose` (unsigned,
-anyone can spam them on the relayer's money), and `r/pqconfig` (an example realm).
+(only realms may call it), `pqvault.Deposit` (moves coins), `pqcouncil.NewCouncil` (unsigned, anyone
+could spam it on the relayer's money), and `r/pqconfig` (an example realm). `pqcouncil.Propose` is on the
+list since it needs a member's signature.
 
 128f is off by default: one 128f verification is about 110 M gas against 39-50 M for 128s, so a 128f
 call costs the relayer more than twice as much. Identities with a 128f key can still submit through
@@ -217,37 +221,47 @@ services:
 ## End-to-end run (gnodev)
 
 `tools/e2e/relayer-e2e.sh` starts gnodev on port 46657 with `p/slhdsa`, `r/pqid`, `r/pqvault`,
-`r/pqnotary`, `r/pqboard` and `r/pqcouncil`; generates a throwaway relayer key into a scratch gnokey home
-(`.scratch/relayer-e2e/gnokey`) that gnodev premines; and starts two relayers on that key, one with
-simulation on (port 48090) and one with it off (48091), with the per-IP limit at burst 9, then 1 per
-minute. Every transaction goes through `curl` to the relayer. `pqsign keygen` makes the visitor's key;
-the digests come from the realms' `Digest…` helpers via `gnokey query vm/qeval`, and `pqsign sign` signs
-them. gnokey only reads the chain. gnodev and both relayers are stopped on exit.
+`r/pqnotary`, `r/pqboard` and `r/pqcouncil`. It generates a throwaway relayer key and a second key,
+`funder`, into a scratch gnokey home (`.scratch/relayer-e2e/gnokey`) that gnodev premines. It starts two
+relayers on the relayer key, one with simulation on (port 48090) and one with it off (48091), with the
+per-IP limit at burst 14, then 1 per minute. Every signed call goes through `curl` to the relayer.
+`pqsign keygen` makes the visitors' keys. The digests come from the realms' `Digest…` helpers via
+`gnokey query vm/qeval`, and `pqsign sign` signs them. The funder sends the two unsigned calls the
+relayer does not serve, with gnokey: a vault `Deposit` (it carries coins) and `NewCouncil`. The relayer's
+account sends nothing except through the relayer. gnodev and both relayers are stopped on exit.
 
-One run, Gno v1.8.1, 128s key, full log in `.scratch/relayer-e2e.log` (git-ignored):
+One run on 2026-12-07 at commit `2709afd`, Gno v1.8.1, 128s keys, full log in
+`.scratch/relayer-e2e.log` (git-ignored):
 
 | Step | Request | Result | Gas used | Relayer paid (ugnot) |
 |---|---|---|---|---|
 | 0 | `GET /v1/health`, `GET /v1/config`; CORS preflight from the allowed and another origin | 200, 200; 204, 403 | - | - |
-| 2 | `pqid.Register` (10,650-byte body) | 200, standalone identity created (`KindOf` = `standalone`) | 50,073,238 | 1,439,900 |
-| 3 | `pqboard.Post` | 200 | 53,811,099 | 1,488,900 |
-| 4 | `pqnotary.Attest` | 200, shown on the notary's document page | 55,521,567 | 2,092,800 |
+| 2 | `pqid.Register` (10,650-byte body) | 200, standalone identity created (`KindOf` = `standalone`) | 49,214,629 | 1,444,900 |
+| 3 | `pqboard.Post` | 200 | 51,945,106 | 1,496,100 |
+| 4 | `pqnotary.Attest` | 200, shown on the notary's document page | 53,981,074 | 2,100,000 |
+| 4b | (funder, gnokey) `pqvault.Deposit(<visitor>)` with 2000000ugnot | OK | 6,384,507 | - |
+| 4b | `pqvault.Withdraw(<visitor>, <fresh address>, 750000, …)` | 200; vault balance 2000000 → 1250000, recipient `""` → `750000ugnot` | 56,490,764 | 1,366,000 |
+| 4c | `pqid.Register` of a second visitor | 200 | 50,352,821 | 1,518,800 |
+| 4c | (funder, gnokey) `pqcouncil.NewCouncil("<visitor 1>,<visitor 2>", 2)` | OK, council 0 | 7,214,605 | - |
+| 4c | `pqcouncil.Propose(0, <visitor 1>, "Fund the relayer for another month", …)` | 200, proposal 0, `1 of 2, open` | 58,344,764 | 1,912,300 |
+| 4c | `pqcouncil.Approve(0, 0, <visitor 2>, …)` | 200; proposal page: `confirmed` council, passed | 56,021,556 | 1,609,000 |
 | 5 | `pqvault.Deposit` | 403 not on the allowlist | - | 0 |
 | 5 | body with a `"send"` field | 400 unknown field | - | 0 |
 | 6 | 70,067-byte body | 413 | - | 0 |
-| 7 | `Attest` with a valid signature over another note, simulation **on** | 422 `pqid: invalid signature for gno.land/r/slhgno/pqnotary`, `broadcast: false`; balance and sequence unchanged (sequence 3 before and after) | 50,973,619 (simulated) | **0** |
-| 8 | the same request, simulation **off** | 422, same message, in block 9; sequence 3 → 4 | 50,973,619 | **1,000,000** |
-| 8b | a second board post right away | 422 `pqboard: cooldown; pq1… may post again at height 15` (simulation) | 2,962,896 (simulated) | 0 |
-| 9 | tenth request from the same IP | 429, `Retry-After: 59` | - | 0 |
+| 7 | `Attest` with a valid signature over another note, simulation **on** | 422 `pqid: invalid signature for gno.land/r/slhgno/pqnotary`, `broadcast: false`; balance and sequence unchanged (sequence 7 before and after) | 50,955,547 (simulated) | **0** |
+| 8 | the same request, simulation **off** | 422, same message, in block 21; sequence 7 → 8 | 50,955,547 | **1,000,000** |
+| 8b | a board post, then a second one right away | 200; then 422 `pqboard: cooldown; pq15a46…4cab may post again at height 33` (simulation) | 55,881,575; 2,978,424 (simulated) | 1,379,200; 0 |
+| 9 | the next request from the same IP | 429, `Retry-After: 57` | - | 0 |
 
 The fee is flat (1,000,000 ugnot per transaction whatever the gas). The rest of "paid" is the storage
-deposit for the realm state the call created (100 ugnot per byte on gnodev: 4,399 B for Register,
-4,889 B for the post, 10,928 B for the attestation). After the run `/v1/health` showed the budget at
-159,405,904 gas and 5,021,600 ugnot spent: the three successful calls only (the second relayer, which paid
+deposit for the realm state the call created, at 100 ugnot per byte on gnodev: 4,449 B for the first
+Register, 4,961 B for the first post, 11,000 B for the attestation, 3,660 B for the withdrawal, 9,123 B for
+the proposal, 6,090 B for the approval. After the run `/v1/health` showed the budget at 432,232,289 gas and
+12,826,300 ugnot spent: the eight successful calls through this relayer (the second relayer, which paid
 for step 8, keeps its own budget).
 
 The relayer's log has one JSON line per request with the client IP, realm, function, identity, argument
-sizes (`"argBytes":[43,64,11,3,10476]`), gas, fee and outcome; the longest line was 462 bytes. The script
+sizes (`"argBytes":[67,64,11,3,10476]`), gas, fee and outcome; the longest line was 488 bytes. The script
 fails if the bad signature appears in either relayer's log, or if the mnemonic (or its first three words)
 appears in either log or in the saved `/v1/health` and `/v1/config` responses.
 
@@ -276,6 +290,7 @@ appears in either log or in the saved `/v1/health` and `/v1/config` responses.
 - **Node trust.** The relayer believes its RPC node about simulation results and balances.
 - **Not covered by tests:** the Dockerfile build; a public testnet; behaviour under real concurrent
   load; a full queue and the 504 timeout against a real node (the queue, the 502 path and its budget
-  charge are tested with a fake chain). Only `Register`, `Post` and `Attest` were sent through the
-  relayer on chain; `Rotate`, `Revoke`, `Withdraw` and `Approve` are checked by the unit tests for
-  argument shape only. 128f was never run on chain through the relayer.
+  charge are tested with a fake chain). `Register`, `Post`, `Attest`, `Withdraw`, `Propose` and
+  `Approve` were sent through the relayer on chain; `Rotate` and `Revoke` are checked by the unit tests
+  for argument shape only (`Rotate` ran on chain through `pqsign` in the gnodev e2e). 128f was never run
+  on chain through the relayer.

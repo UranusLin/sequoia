@@ -52,8 +52,8 @@ type Entry struct {
 // DefaultAllowlist lists the signed calls of the Sequoia realms, with the
 // signatures from r/pqid, r/pqboard, r/pqnotary, r/pqvault and r/pqcouncil.
 // Gas caps cover one (Rotate: two) SLH-DSA-SHA2-128s verification with
-// margin; measured on gnodev: Register about 50 M, Rotate 92 M, the others
-// 54-59 M.
+// margin; measured on gnodev at commit 2709afd: Register 49-51 M, Rotate
+// 94-95 M, the others 52-59 M.
 func DefaultAllowlist() []Entry {
 	id := ArgSpec{Name: "id", Type: argID}
 	dl := ArgSpec{Name: "deadline", Type: argInt}
