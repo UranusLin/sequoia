@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // sample has the same layout as TestEncodeMessage in r/pqid/pqid_test.gno.
@@ -371,5 +373,58 @@ func TestGates(t *testing.T) {
 	}
 	if err := confirmAction("withdraw", "authorize", "g1a", false, ask); err != nil || asked != 4 {
 		t.Fatalf("asked %d times, err %v", asked, err)
+	}
+}
+
+// TestSignAllowList: bare sign handles authorize only; registry actions
+// need their expectation flags (TestSignNeedsExpectation); any other
+// action is refused, whatever flags are given.
+func TestSignAllowList(t *testing.T) {
+	pk := bytes.Repeat([]byte{7}, 32)
+	full := fmt.Sprintf("%x", keyHash(pk))
+	if err := checkExpected(message{action: "authorize", id: "pq1abc"}, "", ""); err != nil {
+		t.Fatalf("authorize: %v", err)
+	}
+	for _, action := range []string{"future-action", "Authorize", "authorize ", "", "admin", "bind2"} {
+		m := keyMsg(action, "pq1abc", 0, 0, keyHash(pk), pk)
+		for _, flags := range [][2]string{{"", ""}, {full, ""}, {"", "pq1abc"}, {full, "pq1abc"}} {
+			if err := checkExpected(m, flags[0], flags[1]); err == nil || !strings.Contains(err.Error(), "unknown action") {
+				t.Errorf("action %q with flags %v: %v", action, flags, err)
+			}
+		}
+	}
+	n := netFlags{chainID: "dev", pqid: "gno.land/r/ns/pqid"}
+	m := message{chainID: "dev", realm: n.pqid, action: "future-action", id: "pq1abc", keyID: keyHash(pk), deadline: 100}
+	if err := signChecks(m, n, pk, 90, fakeRegistry(nil), "", ""); err == nil || !strings.Contains(err.Error(), "unknown action") {
+		t.Fatalf("signChecks on an unknown action: %v", err)
+	}
+}
+
+// TestPowDifficultyCap: a service that asks for more than 40 bits (or 0)
+// is refused at once instead of hashing forever.
+func TestPowDifficultyCap(t *testing.T) {
+	if maxPowBits != 40 {
+		t.Fatal("maxPowBits must match guard.MaxDifficulty (40)")
+	}
+	for _, bits := range []byte{255, 41, 0} {
+		tok := make([]byte, 91)
+		tok[0], tok[1], tok[2] = 1, 1, bits
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"challenge": base64.StdEncoding.EncodeToString(tok), "difficulty": bits})
+		}))
+		done := make(chan error, 1)
+		go func() { done <- cmdPow([]string{"-url", srv.URL, "-subject", "x"}) }()
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "refusing") {
+				t.Errorf("%d bits: %v", bits, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%d bits: still hashing after 5 s", bits)
+		}
+		srv.Close()
+	}
+	if checkDifficulty(40) != nil || checkDifficulty(21) != nil {
+		t.Fatal("difficulties up to 40 must be accepted")
 	}
 }

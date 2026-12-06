@@ -33,9 +33,11 @@
 // stops a node that lies in the Digest helper only, not one that lies
 // everywhere; the deadline (default 100 blocks) is what bounds the damage.
 // bind, register, rotate and revoke ask for confirmation on the terminal
-// (-yes skips it, for scripts). sign refuses registry actions unless
-// -expect-new-key names the SHA-256 of the key being bound (all 64 hex
-// digits), or -expect-revoke names the identity being revoked.
+// (-yes skips it, for scripts). sign works from an allow-list: authorize
+// as it is; a registry action only if -expect-new-key names the SHA-256 of
+// the key being bound (all 64 hex digits), or -expect-revoke names the
+// identity being revoked; any other action is refused. pow refuses a
+// challenge above 40 bits (the most a Sequoia service can ask for).
 //
 // In -digest and -args of call, {id} and {deadline} are replaced by the
 // identity and the deadline; the signature is appended as the last -args.
@@ -267,12 +269,18 @@ func confirmAction(cmd, action, id string, yes bool, ask func(prompt string) err
 // end it. sign refuses them without an explicit expectation.
 var registryActions = map[string]bool{"bind": true, "register": true, "rotate": true, "rotate-new": true, "revoke": true}
 
-// checkExpected refuses a registry action unless the caller named what it
-// does: the full SHA-256 of the key being bound, or the identity being
-// revoked. Comparing all 32 bytes matters: a short key ID can be ground.
+// checkExpected is an allow-list. sign handles authorize with no
+// expectation flag; a known registry action only when the caller named what
+// it does: the full SHA-256 of the key being bound, or the identity being
+// revoked (comparing all 32 bytes matters: a short key ID can be ground).
+// Any other action, including one a future registry might add, is refused:
+// pqsign cannot tell what signing it would allow.
 func checkExpected(m message, expectNew, expectRevoke string) error {
-	if !registryActions[m.action] {
+	switch {
+	case m.action == "authorize":
 		return nil
+	case !registryActions[m.action]:
+		return fmt.Errorf("refusing to sign: unknown action %q; sign handles authorize, and bind, register, rotate, rotate-new and revoke with their -expect flags", m.action)
 	}
 	if m.action == "revoke" {
 		if expectRevoke == "" {
@@ -1011,11 +1019,28 @@ func cmdPow(args []string) error {
 	if err != nil || len(tok) < 3 {
 		return errors.New("pow: malformed challenge")
 	}
+	if err := checkDifficulty(int(tok[2])); err != nil {
+		return err
+	}
 	t0 := time.Now()
 	nonce := solvePow(tok, int(tok[2]))
 	fmt.Fprintf(os.Stderr, "pow: difficulty %d bits, nonce %d, %s\n", tok[2], nonce, time.Since(t0).Round(time.Millisecond))
 	out, _ := json.Marshal(map[string]string{"challenge": ch.Challenge, "nonce": strconv.FormatUint(nonce, 10)})
 	fmt.Println(string(out))
+	return nil
+}
+
+// maxPowBits is the highest difficulty a relayer or funder can be set to
+// (guard.MaxDifficulty in relayer/internal/guard; this module does not
+// import it, so a test pins the value). 2^40 hashes is hours even in Go, so
+// a service asking for more is broken or hostile: refuse instead of hashing
+// forever.
+const maxPowBits = 40
+
+func checkDifficulty(bits int) error {
+	if bits < 1 || bits > maxPowBits {
+		return fmt.Errorf("pow: the service asks for %d bits of proof of work; refusing anything outside 1-%d (no Sequoia service can be set above %d)", bits, maxPowBits, maxPowBits)
+	}
 	return nil
 }
 
