@@ -15,6 +15,7 @@ pnpm test           # vitest: trace, messages, encoder, render readers and tx de
 pnpm lint           # eslint + prettier --check
 pnpm build          # static output in web/dist (relative paths, can be served from any directory)
 pnpm e2e:live       # Playwright against the live local stack (needs tools/dev-stack.sh), see below
+pnpm e2e:preview    # Playwright against the offline preview build (no stack needed)
 pnpm screenshots    # Playwright against the live local stack: web/screenshots/*.png at 1440x900 and 390x844
 pnpm fixtures       # re-extract web/src/fixtures/realm-fixtures.json from r/*/fixtures_test.gno at git HEAD
 ```
@@ -30,7 +31,7 @@ export PATH=$HOME/.gno/bin:$PATH GNOROOT=$HOME/.gno/src
 tools/dev-stack.sh            # about 15 s; prints the VITE_* values and writes web/.env.local
 cd web && pnpm dev            # http://localhost:5288
 tools/dev-stack.sh status
-tools/dev-stack.sh stop
+tools/dev-stack.sh stop       # also removes the web/.env.local it wrote
 ```
 
 `tools/dev-stack.sh` stops a previous run of itself, refuses to start if 26657, 8090 or 8091 is taken by
@@ -165,7 +166,8 @@ Every relayer outcome documented in `docs/relayer.md` is mapped in `src/chain/re
 that keeps the signed call:
 
 - **422 in simulation**: "refused by the realm", the realm's panic message, the simulated gas and "nothing
-  was submitted and no gas was paid" (seen live: a tampered signature, the board cooldown).
+  was submitted and no gas was paid" (live e2e: a tampered signature, and a second post inside the board
+  cooldown, where the page also says at which height the identity may post again).
 - **422 in a block**: the height and the gas the relayer paid.
 - **429** rate limit (with `retryAfterSeconds`), **429** daily budget spent, **429** queue full, **413**,
   **502**, **504**, and a relayer that does not answer: what happened, and a "Submit the same signed call
@@ -175,8 +177,12 @@ that keeps the signed call:
   says the node is not answering.
 - **qeval panics** show `Error.value` (the realm's message), not the VM stack trace.
 
-The 429, 413, 502/504 and unreachable cases are unit-tested against stubbed responses in the relayer's
-documented shapes; on the live stack only the 422 path was exercised by the e2e tests.
+The live e2e run renders 429 (rate limit, with `Retry-After`), 429 (budget), 413 and an unreachable relayer
+in the browser at 375 px, with stubbed responses (`page.route`) in the relayer's documented shapes, and checks
+the gnokey command carries the signature; it also blocks the RPC origin and checks "Node not answering". 502
+and 504 are unit tests only. Killing the real relayer and the real node during a session was checked once by
+hand: the status line and the flow log said so (this found and fixed a bug where a down node, failing before
+the flow started, showed nothing).
 
 ### Preview only (no `VITE_GNO_RPC_URL`), and the walkthroughs
 
@@ -199,20 +205,41 @@ documented shapes; on the live stack only the 422 path was exercised by the e2e 
 `pnpm e2e:live` (with `tools/dev-stack.sh` up) builds the site from `web/.env.local` into `web/dist-live`,
 serves it with `vite preview` on 127.0.0.1:5289 (refusing to start if the port is taken), and runs
 `web/e2e/live.test.mjs` with Playwright Chromium and `node --test`, serially, each test with a fresh browser
-context and a fresh key, failing on any request off localhost:
+context and a fresh key registered through the relayer:
 
-1. **Board**: generate, register through the relayer, sign, post; the post appears marked as yours with the
-   relayer's height; the realm's own Render page (queried by the test) has the row; the flow log shows window
-   28,800 and epoch 0; the post is re-verified from the chain on the Verify plate (Valid, noble valid).
-2. **Notary**: a file set on the drop zone is hashed in the page (hash checked against Node's SHA-256),
-   attested, and the lookup table shows the identity at the attestation's height; no request body contains
-   the file's text.
+1. **Board**: generate, register, sign, post; the post appears marked as yours with the relayer's height; the
+   realm's own Render page (queried by the test) has the row; the flow log shows window 28,800 and epoch 0; a
+   second post right away is refused in simulation with the realm's cooldown message and the page names the
+   height; the post is re-verified from the chain on the Verify plate (Valid, noble valid). No request leaves
+   localhost.
+2. **Notary**: a file set on the drop zone is hashed in the page (checked against Node's SHA-256), attested,
+   and the lookup table shows the identity at the attestation's height; no request body contains the file's
+   text.
 3. **Tampered signature**: one byte of the signature in the page's `/v1/relay` request is flipped; the page
    shows "Refused by the realm … pqid: invalid signature for gno.land/r/slhgno/pqboard" with the simulated
    gas, and the relayer's balance and account sequence are unchanged.
-4. **Mismatch**: the Digest query is rewritten so the real node answers for another text; the page shows
-   "refused to sign: payload: realm returned "post|what the node says", expected "post|what I meant"" and no
-   request reaches the relayer.
+4. **Payload mismatch**: the Digest query is rewritten so the real node answers for another text; the page
+   shows "refused to sign: payload: realm returned "post|what the node says", expected "post|what I meant""
+   and no request reaches the relayer.
+5. **Identity and key mismatch**: the Digest query names the demo identity instead; the real node returns its
+   message, and the page refuses on both the identity and the key field.
+6. **Failures** (375 px, stubbed as above): 429, 429 budget, 413, relayer unreachable, node unreachable; each
+   explained, no horizontal overflow, the gnokey command present where it helps.
+7. **Council and admin**: the live read-only views show the demo council and pqconfig's admin; both
+   walkthroughs run to the end (council passed, message set) with "recorded, not measured" receipts, nothing
+   is sent to the relayer, and the chain's `pqconfig.Message()` is unchanged.
+
+The vault's fund-and-withdraw flow runs live in `pnpm screenshots` (below), not in `e2e:live`.
+
+`pnpm e2e:preview` needs no stack: it builds with `VITE_GNO_RPC_URL=` etc. in the environment (which wins over
+`web/.env.local`; the bundle then contains no RPC URL) into `web/dist-preview`, serves it on 127.0.0.1:5290 and
+runs `web/e2e/preview.test.mjs`: board, vault credit and withdraw, notary, council to passed, admin, all on the
+simulator, with no request beyond the page's origin.
+
+`pnpm screenshots` (stack up) builds the live site, runs register, post, attest, fund my identity, withdraw and
+a live re-verify in Chromium at 1440, 390, 1024, 768 and 375 px, fails on horizontal overflow or an off-site
+request, and saves 1440x900 and 390x844 shots. Names with `live` show chain data; `08/09-verify-*` and
+`11-limits` are pure browser.
 
 Results (tx hash, height, gas as the page showed them) go to `web/test-results/live-e2e.json`.
 
@@ -277,9 +304,9 @@ Not done; notes for whoever does it.
 ## Known gaps
 
 - **Only the local stack was tested.** No public testnet, no static host, no TLS, no CSP in front.
-- **Error paths on the live stack**: only 422 (tampered signature in simulation; cooldown by hand) ran
-  against the real relayer. 429, 413, 502, 504, a relayer that is down and a node that is down are unit
-  tests against stubbed responses.
+- **Error paths**: 422 ran against the real relayer (tampered signature, cooldown). 429, 413 and the
+  unreachable cases were rendered in the browser with stubbed responses; 502 and 504 are unit tests only; a
+  really killed relayer and node were checked once by hand.
 - **Re-verify** cannot check a post whose identity has rotated since (pqid keeps only the current key); the
   nonce fallback reads one board page.
 - **Not built:** rotate and revoke in the UI; `txStatus` polling in the UI (the relayer waits for the block);
