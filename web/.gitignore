@@ -3,3 +3,4 @@ dist
 .env.local
 test-results
 dist-live
+dist-preview

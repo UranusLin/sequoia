@@ -78,6 +78,7 @@ async function shoot(browser, vp, tag, save) {
   await page.getByRole('button', { name: 'Sign and post' }).click();
   await page.locator('.posts li.post-mine').waitFor({ timeout: SIGN });
   timings[`sign-${tag}`] = await page.locator('.compose ~ .flow .flow-timer').first().textContent();
+  await page.waitForTimeout(3200); // the small cross-section inks in
   await at('.compose ~ .flow');
   await snap('02-board-posted-live');
   await at('.board');

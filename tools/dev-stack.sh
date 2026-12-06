@@ -2,7 +2,7 @@
 # Local demo stack for the showcase website (web/):
 #
 #   tools/dev-stack.sh          start (stops a previous run of this script first)
-#   tools/dev-stack.sh stop     stop everything this script started
+#   tools/dev-stack.sh stop     stop everything this script started, remove the web/.env.local it wrote
 #   tools/dev-stack.sh status   show what is running
 #
 # Starts gnodev with every Sequoia package (deployed by a throwaway "owner"
@@ -60,8 +60,16 @@ status() {
 	done
 }
 
+# web/.env.local points the site at this stack; remove it on stop, but only if this script wrote it.
+drop_env() {
+	local f=$ROOT/web/.env.local
+	if [ -f "$f" ] && head -1 "$f" | grep -q '^# Written by tools/dev-stack.sh'; then
+		rm -f "$f" && echo "removed web/.env.local (the site is back to the offline preview)"
+	fi
+}
+
 case "${1:-start}" in
-stop) stop; exit 0 ;;
+stop) stop; drop_env; exit 0 ;;
 status) status; exit 0 ;;
 start) ;;
 *) echo "usage: $0 [start|stop|status]" >&2; exit 2 ;;

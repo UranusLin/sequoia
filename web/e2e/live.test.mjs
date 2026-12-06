@@ -126,6 +126,19 @@ test('board: key, register through the relayer, sign, post, read back from the r
   await mine.waitFor({ timeout: 15_000 });
   assert.equal((await mine.locator('.post-text').textContent()).trim(), text);
   assert.match(await mine.textContent(), new RegExp(`height ${r.height}\\b`));
+  // A second post right away: the realm's cooldown, refused in simulation, and the page says when.
+  await page.locator('.compose textarea').fill('a second post too soon');
+  await page.getByRole('button', { name: 'Sign and post' }).click();
+  const cool = page.locator('.compose ~ .flow .flow-error');
+  await cool.waitFor({ timeout: SIGN_TIMEOUT });
+  assert.match(
+    await cool.textContent(),
+    new RegExp(`no gas was paid: pqboard: cooldown; ${id} may post again at height ${r.height + 10}`),
+  );
+  assert.match(
+    await page.locator('.compose .actions').textContent(),
+    new RegExp(`may post again at height ${r.height + 10}`),
+  );
   // And independently from the node.
   const md = await abci('vm/qrender', `${BOARD}:`);
   assert.ok(md.includes(`| ${r.height} | [${id.slice(0, 10)}...${id.slice(-4)}](`), 'row on the realm page');
@@ -239,5 +252,162 @@ test('the page refuses to sign when the realm returns bytes for another request'
   );
   assert.equal(relays.length, relaysBefore, 'nothing was sent to the relayer');
   results.calls.push({ call: 'pqboard.Post (mismatch)', id, refused: t.trim() });
+  await ctx.close();
+});
+
+test('the page refuses to sign when the realm names another identity and key', async () => {
+  const { ctx, page, relays } = await newPage();
+  const id = await register(page);
+  const other = env.VITE_DEMO_IDENTITY;
+  const rpcOrigin = new URL(RPC).origin;
+  await page.route(
+    (u) => u.origin === rpcOrigin,
+    async (route) => {
+      const body =
+        route.request().method() === 'POST' ? JSON.parse(route.request().postData() || '{}') : null;
+      if (body?.params?.path === 'vm/qeval') {
+        const q = Buffer.from(body.params.data, 'base64').toString();
+        if (q.includes('.DigestPost(')) {
+          body.params.data = Buffer.from(q.replace(id, other)).toString('base64');
+          return route.continue({ postData: JSON.stringify(body) });
+        }
+      }
+      return route.continue();
+    },
+  );
+  const before = relays.length;
+  await page.locator('.compose textarea').fill('signed by whom?');
+  await page.getByRole('button', { name: 'Sign and post' }).click();
+  const err = page.locator('.compose ~ .flow .flow-error');
+  await err.waitFor({ timeout: 30_000 });
+  const t = await err.textContent();
+  assert.match(t, new RegExp(`identity: realm returned "${other}", expected "${id}"`));
+  assert.match(t, /key: the message names another key than the one about to sign/);
+  assert.equal(relays.length, before, 'nothing was sent to the relayer');
+  results.calls.push({ call: 'pqboard.Post (other identity)', id, refused: t.trim() });
+  await ctx.close();
+});
+
+test('relayer and node failures are explained with the gnokey path (stubbed 429, 413; relayer and node unreachable; 375px)', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 375, height: 812 } });
+  const page = await ctx.newPage();
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await register(page);
+  const post = async () => {
+    await page.getByRole('button', { name: 'Sign and post' }).click();
+    const err = page.locator('.compose ~ .flow .flow-error');
+    await err.waitFor({ timeout: SIGN_TIMEOUT });
+    const [sw, iw] = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
+    assert.ok(sw <= iw, `page ${sw}px wide at ${iw}px`);
+    return err;
+  };
+  const relayRoute = (fn) => page.route('**/v1/relay', fn);
+  const cases = [
+    {
+      name: '429 rate limit',
+      fn: (r) =>
+        r.fulfill({
+          status: 429,
+          headers: { 'Retry-After': '57', 'Access-Control-Allow-Origin': new URL(BASE).origin },
+          contentType: 'application/json',
+          body: JSON.stringify({
+            error: 'rate limit: too many requests, retry later',
+            retryAfterSeconds: 57,
+          }),
+        }),
+      want: /Rate limited.*Try again in 57 seconds/,
+    },
+    {
+      name: '429 budget',
+      fn: (r) =>
+        r.fulfill({
+          status: 429,
+          headers: { 'Access-Control-Allow-Origin': new URL(BASE).origin },
+          contentType: 'application/json',
+          body: JSON.stringify({
+            error: "the relayer's daily gas budget is spent; it resets at 00:00 UTC",
+            retryAfterSeconds: 3600,
+          }),
+        }),
+      want: /Relayer budget spent.*submit it yourself/,
+    },
+    {
+      name: '413',
+      fn: (r) =>
+        r.fulfill({
+          status: 413,
+          headers: { 'Access-Control-Allow-Origin': new URL(BASE).origin },
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'request body larger than 65536 bytes' }),
+        }),
+      want: /Too large.*request body larger than 65536 bytes/,
+    },
+    {
+      name: 'relayer unreachable',
+      fn: (r) => r.abort('connectionrefused'),
+      want: /Relayer offline.*did not answer/,
+    },
+  ];
+  for (const c of cases) {
+    await page.unroute('**/v1/relay');
+    await relayRoute(c.fn);
+    const err = await post();
+    const t = await err.textContent();
+    assert.match(t, c.want, c.name);
+    await err.locator('summary', { hasText: 'Submit the same signed call yourself' }).click();
+    const cmd = await err.locator('pre.cmd').textContent();
+    assert.match(cmd, /gnokey maketx call/);
+    assert.match(cmd, /-func Post/);
+    assert.match(cmd, /-args [A-Za-z0-9+/]{10000,}={0,2}\s/, 'the signature is in the command');
+    assert.match(cmd, /-chainid dev -remote 127\.0\.0\.1:26657/);
+    results.calls.push({ call: `pqboard.Post (${c.name}, stubbed)`, refused: t.trim().slice(0, 160) });
+  }
+  // The node does not answer: nothing is signed.
+  await page.unroute('**/v1/relay');
+  const rpcOrigin = new URL(RPC).origin;
+  await page.route(
+    (u) => u.origin === rpcOrigin,
+    (r) => r.abort('connectionrefused'),
+  );
+  const err = await post();
+  assert.match(await err.textContent(), /Node not answering.*did not answer.*Nothing was signed or sent/);
+  await page.locator('.netstate-bad', { hasText: 'not answering' }).waitFor({ timeout: 15_000 });
+  await ctx.close();
+});
+
+test('council and admin: live read-only state; walkthroughs run in the simulator, labelled, never relayed', async () => {
+  const { ctx, page, relays } = await newPage();
+  await register(page);
+  const live = page.locator('#council .readout');
+  await live.locator('tbody tr').first().waitFor();
+  assert.match(await live.textContent(), /Council 0.*read-only, from the realm.*Threshold 2 of 2/);
+  assert.match(await live.textContent(), /1 of 2, open.*2 of 2, passed at height/);
+  const admin = page.locator('#admin .readout');
+  await admin.locator('.specimen').waitFor();
+  assert.equal(
+    await admin.locator('.specimen .id .mono').first().getAttribute('title'),
+    env.VITE_DEMO_IDENTITY,
+  );
+  const before = relays.length;
+  await page.getByRole('button', { name: /Set up a 2-of-2 council/ }).click();
+  await page.getByRole('button', { name: /Propose as you/ }).waitFor({ timeout: SIGN_TIMEOUT });
+  await page.getByRole('button', { name: /Propose as you/ }).click();
+  await page.locator('#council .tally li.ok').first().waitFor({ timeout: SIGN_TIMEOUT });
+  await page.getByRole('button', { name: /Approve as the second key/ }).click();
+  await page
+    .locator('#council .tally-state .ok', { hasText: 'Passed at height' })
+    .waitFor({ timeout: SIGN_TIMEOUT });
+  assert.match(await page.locator('#council .walkthrough .receipt').textContent(), /recorded, not measured/);
+  await page.locator('#admin input').fill('set in the walkthrough');
+  await page.getByRole('button', { name: 'Sign and set (simulated)' }).click();
+  await page
+    .locator('#admin .walkthrough p.small', { hasText: 'set in the walkthrough' })
+    .waitFor({ timeout: SIGN_TIMEOUT });
+  assert.equal(relays.length, before, 'the walkthroughs sent nothing to the relayer');
+  // The chain's pqconfig is untouched.
+  assert.match(
+    await abci('vm/qeval', `${env.VITE_REALM_PQCONFIG}.Message()`),
+    /Set by the demo admin's post-quantum key/,
+  );
   await ctx.close();
 });

@@ -15,7 +15,7 @@ if (!existsSync(join(root, '.env.local'))) {
 await build({ outDir: 'dist-live' });
 const server = await serve({ outDir: 'dist-live', port: 5289 });
 const code = await new Promise((resolve) => {
-  const t = spawn(process.execPath, ['--test', '--test-concurrency=1', 'e2e/'], {
+  const t = spawn(process.execPath, ['--test', '--test-concurrency=1', 'e2e/live.test.mjs'], {
     cwd: root,
     stdio: 'inherit',
     env: { ...process.env, E2E_BASE_URL: server.url },

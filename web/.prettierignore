@@ -4,3 +4,4 @@ src/fixtures
 pnpm-lock.yaml
 dist-live
 test-results
+dist-preview
