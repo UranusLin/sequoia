@@ -78,15 +78,19 @@ func Render(path string) string {
 	return b.String()
 }
 
-// gasNotes records measurements from a local gnodev chain (see
-// docs/e2e-gnodev.md in the source repository). They are not live values.
-const gasNotes = `Measured on a local gnodev chain (Gno v1.8.1), GAS USED reported by gnokey, SLH-DSA-SHA2-128s:
+// gasNotes records measurements from local gnodev runs (Gno v1.8.1); see
+// docs/e2e-gnodev.md in the source repository. They are not live values.
+const gasNotes = `GAS USED reported by gnokey on a local gnodev chain (Gno v1.8.1), SLH-DSA-SHA2-128s keys.
+The cost moves by a few million between keys and signatures, because WOTS+ chain lengths depend on the signed values.
 
 | transaction | gas used |
 |---|---|
-| ` + "`pqid.Bind`" + ` | see docs/e2e-gnodev.md |
-| ` + "`pqvault.Withdraw`" + ` (one Authorize) | see docs/e2e-gnodev.md |
-| ` + "`pqid.Rotate`" + ` | see docs/e2e-gnodev.md |
+| pqid.Bind (one verification) | about 46-51 M |
+| pqid.Rotate (one verification) | about 48-52 M |
+| pqvault.Withdraw (one pqid.Authorize) | about 52-57 M |
+| pqvault.Deposit (no verification) | about 6 M |
+
+An SLH-DSA-SHA2-128f verification costs about 110 M gas (gno test).
 `
 
 func renderAddress(addr address) string {

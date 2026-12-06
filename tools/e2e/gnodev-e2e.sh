@@ -7,7 +7,9 @@
 #
 # Steps: keygen -> bind -> deposit -> withdraw without a valid signature
 # (rejected) -> withdraw with a signature (coins arrive) -> rotate -> withdraw
-# with the old key (rejected) -> withdraw with the new key.
+# with the old key (rejected) -> withdraw with the new key. Step 10 deploys
+# a copy of p/slhdsa with addpkg to measure deploy gas (gnodev loads the
+# workspace packages at genesis, which reports no gas).
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -108,3 +110,18 @@ echo "recipient balance: $(balance "$RCPT")"
 step "9. Render pages"
 run gnokey query vm/qrender -remote "$RPC" -data "$PQID:$OWNER"
 run gnokey query vm/qrender -remote "$RPC" -data "$VAULT:"
+
+step "10. addpkg a copy of p/slhdsa (with its tests) as gno.land/p/e2edeploy/slhdsa"
+# Only the pure package: after an addpkg of a new path, gnodev's lazy loader
+# reloads the node and replays the transaction, which then fails with
+# "package already exists", and the next transaction fails with
+# "unauthorized" (account sequence reset). So this is the last step, and the
+# realms' deploy cost is not measured here.
+D=$S/deploy
+mkdir -p "$D"
+cp -R p/slhdsa "$D/slhdsa"
+perl -pi -e 's{gno\.land/p/slhgno/}{gno.land/p/e2edeploy/}g' "$D"/slhdsa/gnomod.toml
+du -sk "$D/slhdsa"
+echo "$PW" | run gnokey maketx addpkg -pkgpath gno.land/p/e2edeploy/slhdsa -pkgdir "$D/slhdsa" \
+	-gas-fee 10000000ugnot -gas-wanted 3000000000 -max-deposit 100000000000ugnot "${NET[@]}" owner
+run gnokey query vm/qeval -remote "$RPC" -data 'gno.land/p/e2edeploy/slhdsa.SignatureSize'
