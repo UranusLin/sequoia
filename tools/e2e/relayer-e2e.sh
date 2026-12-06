@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# End-to-end run of relayer/ on a local gnodev chain, driven only through the
-# relayer's HTTP API. pqsign makes the SLH-DSA keys and signatures; gnokey is
-# used only to read the chain (digests, balances, sequence), never to send.
+# End-to-end run of relayer/ on a local gnodev chain. Every signed call goes
+# through the relayer's HTTP API. pqsign makes the SLH-DSA keys and
+# signatures. gnokey reads the chain (digests, balances, sequence), and a
+# second premined account, "funder", sends the two unsigned calls the
+# relayer does not serve: a vault Deposit (it carries coins) and NewCouncil.
+# The relayer's account never sends anything except through the relayer.
 #
 #   tools/e2e/relayer-e2e.sh 2>&1 | tee .scratch/relayer-e2e.log
 #
@@ -20,6 +23,7 @@ API_NOSIM=http://127.0.0.1:48091   # second relayer on the same key, simulation 
 PW=relayer-e2e-throwaway
 NS=slhgno
 PQID=gno.land/r/$NS/pqid BOARD=gno.land/r/$NS/pqboard NOTARY=gno.land/r/$NS/pqnotary
+VAULT=gno.land/r/$NS/pqvault COUNCIL=gno.land/r/$NS/pqcouncil
 export PATH=$HOME/.gno/bin:$PATH GNOROOT=${GNOROOT:-$HOME/.gno/src}
 
 rm -rf "$S" && mkdir -p "$S"
@@ -31,6 +35,12 @@ MNEMONIC=$(gnokey generate 2>/dev/null)
 printf '%s\n%s\n%s\n' "$MNEMONIC" "$PW" "$PW" | gnokey add relayer -recover -home "$KH" -insecure-password-stdin >/dev/null 2>&1
 RELAYER=$(gnokey list -home "$KH" | sed -n 's/^.*relayer (local) - addr: \(g1[a-z0-9]*\) .*/\1/p')
 echo "relayer account (throwaway, premined by gnodev): $RELAYER"
+printf '%s\n%s\n' "$PW" "$PW" | gnokey add funder -home "$KH" -insecure-password-stdin >/dev/null 2>&1
+FUNDER=$(gnokey list -home "$KH" | sed -n 's/^.*funder (local) - addr: \(g1[a-z0-9]*\) .*/\1/p')
+RH=$S/recipient
+printf '%s\n%s\n' "$PW" "$PW" | gnokey add recipient -home "$RH" -insecure-password-stdin >/dev/null 2>&1
+RCPT=$(gnokey list -home "$RH" | sed -n 's/^.*recipient (local) - addr: \(g1[a-z0-9]*\) .*/\1/p')
+echo "funder (premined): $FUNDER; withdrawal recipient (not premined): $RCPT"
 
 PIDS=()
 cleanup() {
@@ -39,8 +49,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Only the packages this flow needs; r/pqconfig (which the other e2e patches
-# into a scratch copy) is not loaded, so no second copy of it is created.
+if stale=$(find "$ROOT/.scratch" -name gnomod.toml -print -quit) && [ -n "$stale" ]; then
+	echo "stale module copy under .scratch ($stale); remove it" >&2
+	exit 1
+fi
+# Only the packages this flow needs.
 gnodev local -home "$KH" -no-web -no-watch -node-rpc-listener "$RPC" \
 	./p/slhdsa ./r/pqid ./r/pqvault ./r/pqnotary ./r/pqboard ./r/pqcouncil >"$S/gnodev.log" 2>&1 &
 PIDS+=($!)
@@ -52,7 +65,7 @@ start_relayer() { # listen-port simulate logfile
 		RELAYER_MNEMONIC="$MNEMONIC" RELAYER_LISTEN="127.0.0.1:$1" RELAYER_RPC_URL="http://$RPC" \
 		RELAYER_CHAIN_ID=dev RELAYER_NAMESPACE=$NS RELAYER_SIMULATE="$2" \
 		RELAYER_ALLOWED_ORIGINS=http://localhost:5173 \
-		RELAYER_IP_PER_MIN=1 RELAYER_IP_BURST=9 RELAYER_GLOBAL_PER_MIN=60 RELAYER_GLOBAL_BURST=20 \
+		RELAYER_IP_PER_MIN=1 RELAYER_IP_BURST=14 RELAYER_GLOBAL_PER_MIN=60 RELAYER_GLOBAL_BURST=30 \
 		"$S/relayer" >"$3" 2>&1 &
 	PIDS+=($!)
 	for _ in $(seq 1 30); do curl -sf "http://127.0.0.1:$1/v1/health" >/dev/null && return; sleep 1; done
@@ -78,9 +91,18 @@ body() { # realm func args... -> $S/body.json
 }
 qeval() { gnokey query vm/qeval -remote "$RPC" -data "$1" | sed -n 's/^data: (\(.*\))$/\1/p'; }
 digest() { qeval "$1" | sed -n 's/^"\(.*\)" string$/\1/p'; }
-sign() { "$S/pqsign" sign -key "$1" -msg "$2" 2>/dev/null; }
+sign() { "$S/pqsign" sign -key "$1" -msg "$2" -remote "$RPC" 2>/dev/null; }
 height() { curl -s "http://$RPC/status" | jq -r .result.sync_info.latest_block_height; }
-balance() { gnokey query "bank/balances/$RELAYER" -remote "$RPC" | sed -n 's/^data: //p'; }
+balance() { gnokey query "bank/balances/${1:-$RELAYER}" -remote "$RPC" | sed -n 's/^data: //p'; }
+funder_call() { # func args... (gnokey, from the funder account, never the relayer's)
+	local fn=$1
+	shift
+	local a=()
+	for x in "$@"; do a+=(-args "$x"); done
+	echo "$PW" | gnokey maketx call -pkgpath "${FCALL_PKG}" -func "$fn" "${a[@]}" ${FCALL_SEND:+-send "$FCALL_SEND"} \
+		-gas-fee 1000000ugnot -gas-wanted 30000000 -broadcast -chainid dev -remote "$RPC" -home "$KH" \
+		-insecure-password-stdin funder 2>&1 | grep -E 'OK!|GAS USED|Error|panic:' | head -3
+}
 sequence() { gnokey query "auth/accounts/$RELAYER" -remote "$RPC" | sed -n 's/.*"sequence": *"\([0-9]*\)".*/\1/p'; }
 account() { echo "relayer balance $(balance), sequence $(sequence)"; }
 
@@ -121,6 +143,36 @@ post "$API" "$S/body.json"
 gnokey query vm/qrender -remote "$RPC" -data "$NOTARY:hash/$HASH" | sed -n 's/^data: //p' | head -8
 account
 
+step "4b. vault: the funder deposits 2000000ugnot for the visitor (gnokey); the visitor withdraws 750000ugnot to a fresh address through the relayer"
+FCALL_PKG=$VAULT FCALL_SEND=2000000ugnot funder_call Deposit "$SID"
+echo "vault balance of the visitor: $(qeval "$VAULT.BalanceOf(\"$SID\")"); recipient: $(balance "$RCPT")"
+DL=$(($(height) + 100))
+MSG=$(digest "$VAULT.DigestWithdraw(\"$SID\", \"$RCPT\", 750000, $DL)")
+body pqvault Withdraw "$SID" "$RCPT" 750000 "$DL" "$(sign "$S/v.key" "$MSG")"
+post "$API" "$S/body.json"
+echo "vault balance of the visitor: $(qeval "$VAULT.BalanceOf(\"$SID\")"); recipient: $(balance "$RCPT")"
+account
+
+step "4c. council: a second visitor registers through the relayer; the funder lists both (2 of 2); the first proposes and the second approves, both through the relayer"
+"$S/pqsign" keygen -out "$S/w.key" >/dev/null
+read -r PARAM2 PK2 SID2 < <("$S/pqsign" pubkey -key "$S/w.key")
+DL=$(($(height) + 100))
+MSG=$(digest "$PQID.DigestRegister(\"$PARAM2\", \"$PK2\", $DL)")
+body pqid Register "$PARAM2" "$PK2" "$DL" "$(sign "$S/w.key" "$MSG")"
+post "$API" "$S/body.json"
+FCALL_PKG=$COUNCIL FCALL_SEND= funder_call NewCouncil "$SID,$SID2" 2
+RES="Fund the relayer for another month"
+DL=$(($(height) + 100))
+MSG=$(digest "$COUNCIL.DigestPropose(0, \"$SID\", \"$RES\", $DL)")
+body pqcouncil Propose 0 "$SID" "$RES" "$DL" "$(sign "$S/v.key" "$MSG")"
+post "$API" "$S/body.json"
+DL=$(($(height) + 100))
+MSG=$(digest "$COUNCIL.DigestApprove(0, 0, \"$SID2\", $DL)")
+body pqcouncil Approve 0 0 "$SID2" "$DL" "$(sign "$S/w.key" "$MSG")"
+post "$API" "$S/body.json"
+gnokey query vm/qrender -remote "$RPC" -data "$COUNCIL:0" | sed -n 's/^data: //p' | head -3
+account
+
 step "5. refused: a function not on the allowlist (pqvault.Deposit), and an unknown field (\"send\")"
 body pqvault Deposit "$SID"
 post "$API" "$S/body.json"
@@ -145,14 +197,19 @@ step "8. the same bad signature, relayer with simulation OFF: it fails in a bloc
 post "$API_NOSIM" "$S/body.json"
 account
 
-step "8b. a second board post right away: the realm refuses it (cooldown) in simulation, nothing broadcast"
+step "8b. two board posts in a row: the first goes through; the realm refuses the second (cooldown) in simulation, nothing broadcast"
 DL=$(($(height) + 100))
 MSG=$(digest "$BOARD.DigestPost(\"$SID\", \"again\", $DL)")
 body pqboard Post "$SID" again "$DL" "$(sign "$S/v.key" "$MSG")"
 post "$API" "$S/body.json"
+DL=$(($(height) + 100))
+MSG=$(digest "$BOARD.DigestPost(\"$SID\", \"and again\", $DL)")
+body pqboard Post "$SID" "and again" "$DL" "$(sign "$S/v.key" "$MSG")"
+account
+post "$API" "$S/body.json"
 account
 
-step "9. per-IP rate limit (burst 9, then 1/min): cheap requests until 429"
+step "9. per-IP rate limit (burst 14, then 1/min): cheap requests until 429"
 for i in $(seq 1 6); do
 	code=$(curl -s -D "$S/h.txt" -o "$S/resp.json" -w '%{http_code}' -H 'Content-Type: application/json' \
 		--data-binary '{"realm":"pqvault","func":"Deposit","args":[]}' "$API/v1/relay")
