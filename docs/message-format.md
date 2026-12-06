@@ -1,8 +1,8 @@
 # Signed message format (pqid v3)
 
 Every post-quantum signature in Sequoia is an SLH-DSA (FIPS 205) signature over one message built by
-`r/pqid` (`encodeMessage` in `r/pqid/message.gno`). This page gives the exact bytes for every action, as of
-the third review round. A second, independent implementation is in `tools/fixturegen`. The realm tests
+`r/pqid` (`encodeMessage` in `r/pqid/message.gno`). This page gives the exact bytes for every action, as
+changed after the second review round. A second, independent implementation is in `tools/fixturegen`. The realm tests
 check that both produce the same bytes. `tools/pqsign` parses the format and checks it before signing.
 
 Clients do not build these bytes themselves. They ask the realm's `Digest…` helper with `vm/qeval`. The
