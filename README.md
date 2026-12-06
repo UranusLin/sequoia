@@ -128,7 +128,11 @@ Clients sign with `pqsign call -realm gno.land/r/you/realm -func DoThing -digest
 <anyone>`. Anyone can submit the transaction. For admin operations, use `p/pqadmin` as `r/pqconfig` does:
 give each `Admin` its own role name, build the `AuthorizeFunc` closure inside your crossing function,
 pass `pqid.KeyStateOf` where asked, and never store either function
-([why](docs/design.md#admin-pattern-ppqadmin-reusable--rpqconfig-example)). If your realm keeps records that
+([why](docs/design.md#admin-pattern-ppqadmin-reusable--rpqconfig-example)). This is a trust boundary:
+`p/pqadmin` is only as strict as the functions it is given. A realm that passes stubs instead of the
+registry's real `Authorize` and `KeyStateOf` defeats its accept-time check (an offer signed with a stolen
+key would survive a rotation). That is the realm author's responsibility; a caller of the realm cannot pass
+other functions, so it is not something a caller can exploit. If your realm keeps records that
 someone may want to re-verify later, store the `(nonce, epoch, keyID)` that `Authorize` returns and the
 deadline, and offer a helper that calls `pqid.AuthorizedMessage` (as `pqboard.PostMessage` does).
 

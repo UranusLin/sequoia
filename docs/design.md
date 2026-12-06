@@ -236,6 +236,17 @@ The new admin must accept with its own signature, naming the admin it takes over
 names the pending identity, so it cannot cancel a later offer. The package trusts the functions it is
 given; a realm that passes anything other than the closure above and `pqid.KeyStateOf` gets no protection.
 
+**Trust boundary.** `p/pqadmin` checks signatures and key state only through the two functions the realm
+hands it: the `AuthorizeFunc` closure over `pqid.Authorize` and `pqid.KeyStateOf`. Its accept-time check
+(the offering admin still active, at the recorded epoch and key) is exactly as good as the `KeyStateOf` it
+is given. A realm that passes a stub, a cached copy or its own bookkeeping instead of the registry's real
+read functions turns that check off, and an offer signed with a stolen key would then survive a rotation.
+That is the realm author's responsibility, decided once in the realm's code: a caller of the realm cannot
+choose or replace these functions, so nobody can exploit it from outside a correctly written realm, and
+nobody can repair it from outside a wrongly written one. Reviewers of a realm that embeds `p/pqadmin`
+should check that `New` and every `Admin` method receive `pqid.KeyStateOf` and a closure that calls
+`pqid.Authorize` with `cross(cur)` inside the crossing function, and nothing else.
+
 **First admin of `r/pqconfig`.** It is set once after deployment by `Init(firstAdmin)`. `init()` records
 the deploying account, `cur.Previous().Address()` during package initialisation. Checked on gnodev with
 `-deploy-key`; `docs/resources/gno-interrealm-v2.md` §12.3 in the Gno source documents it. `Init` accepts only a
