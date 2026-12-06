@@ -83,7 +83,7 @@ NS=$ADDR
 say "deployer $KEY = $ADDR; namespace gno.land/{p,r}/$NS/...; chain $CHAIN at $RPC"
 
 # ---- the node
-q() { gnokey query "$1" -data "$2" -remote "$RPC" 2>/dev/null | sed -n 's/^data: //p'; }
+q() { { gnokey query "$1" -data "$2" -remote "$RPC" 2>/dev/null || true; } | sed -n 's/^data: //p'; }
 NODE_UP=1
 gnokey query auth/accounts/"$ADDR" -remote "$RPC" >/dev/null 2>&1 || NODE_UP=0
 [ $NODE_UP = 1 ] || { [ $DRY = 1 ] && say "(the node does not answer: dry run assumes nothing is deployed)" || die "the node at $RPC does not answer"; }
@@ -99,7 +99,7 @@ status() {
 	printf '%s\n' "$m" | sed -n 's/.*"status":"\([a-z]*\)".*/\1/p'
 	printf '%s\n' "$m" | sed -n 's/.*"reason":"\([^"]*\)".*/\1/p'
 }
-balance() { q bank/balances/"$ADDR" | sed -n 's/^"\([0-9]*\)ugnot"$/\1/p'; }
+balance() { { gnokey query bank/balances/"$ADDR" -remote "$RPC" 2>/dev/null || true; } | sed -n 's/^data: "\([0-9]*\)ugnot"$/\1/p'; }
 
 # ---- password: once, never echoed
 PW=""
@@ -198,7 +198,7 @@ fi
 say ""
 deps=$(cat "$WORK"/pkg/*/*/*.gno | grep -o '"gno\.land/[a-z]/[^"]*"' | tr -d '"' | sort -u | grep -v "^gno.land/[pr]/$NS/" || true)
 for dep in $deps; do
-	st=$(status "$dep" | head -1)
+	st=$(status "$dep" | sed -n 1p)
 	if [ "$st" = live ]; then say "dependency $dep: live"; elif [ $DRY = 1 ]; then say "dependency $dep: $st (a real run would stop here)"; else die "dependency $dep is $st on $CHAIN"; fi
 done
 
@@ -208,14 +208,14 @@ REC=$STATE/records.tsv
 touch "$REC"
 # record kind name path txhash height gasWanted gasUsed fee storageDelta storageFee
 record() { grep -v "^$1	$2	" "$REC" >"$REC.tmp" || true; printf '%s\t' "$@" | sed 's/\t$//' >>"$REC.tmp"; printf '\n' >>"$REC.tmp"; mv "$REC.tmp" "$REC"; }
-field() { sed -n "s/^$1: *//p" <<<"$2" | head -1; }
+field() { sed -n "s/^$1: *//p" <<<"$2" | sed -n 1p; }
 # check_tx prints gnokey's output on failure and stops.
 check_tx() { grep -q '^OK!' <<<"$1" || { printf '%s\n' "$1" | grep -v '^[[:space:]]' | tail -8 >&2; die "$2 failed"; }; }
 
 wait_live() { # path
 	local t0=$SECONDS st reason shown=""
 	while :; do
-		st=$(status "$1") reason=$(sed -n 2p <<<"$st") st=$(head -1 <<<"$st")
+		st=$(status "$1") reason=$(sed -n 2p <<<"$st") st=$(sed -n 1p <<<"$st")
 		case $st in
 		live) say "  $1 is live"; return 0 ;;
 		inert)
@@ -237,7 +237,7 @@ wait_live() { # path
 
 say ""
 while read -r pkg p bytes gw fee maxdep; do
-	st=$(status "$p" | head -1)
+	st=$(status "$p" | sed -n 1p)
 	if [ "$st" = live ]; then
 		say "$p: live already, skipped"
 		continue
@@ -252,7 +252,7 @@ while read -r pkg p bytes gw fee maxdep; do
 		continue
 	else
 		say "$p: adding ($bytes bytes)"
-		out=$(tx "${cmd[@]}")
+		out=$(tx "${cmd[@]}") || true
 		check_tx "$out" "addpkg $p"
 		record pkg "$pkg" "$p" "$(field 'TX HASH' "$out")" "$(field HEIGHT "$out")" "$gw" "$(field 'GAS USED' "$out")" "$fee" \
 			"$(field 'STORAGE DELTA' "$out" | tr -dc 0-9)" "$(field 'STORAGE FEE' "$out")"
@@ -279,7 +279,7 @@ for k in a b; do
 	cmd=("$PS" register -key "$STATE/demo-$k.key" -yes -from "$KEY" -remote "$RPC" -chainid "$CHAIN" -pqid "$PQID"
 		-gas-fee "$(fee_for $RG)" -gas-wanted $RG -broadcast ${HOMEARGS[@]+"${HOMEARGS[@]}"} -insecure-password-stdin)
 	if [ $DRY = 1 ]; then say "demo identity $k: would register"; show "${cmd[@]}"; continue; fi
-	out=$(printf '%s\n' "$PW" | "${cmd[@]}" 2>&1)
+	out=$(printf '%s\n' "$PW" | "${cmd[@]}" 2>&1) || true
 	check_tx "$out" "register demo identity $k"
 	record call "register-$k" "$id" "$(field 'TX HASH' "$out")" "$(field HEIGHT "$out")" "$RG" "$(field 'GAS USED' "$out")" "$(fee_for $RG)" \
 		"$(field 'STORAGE DELTA' "$out" | tr -dc 0-9)" "$(field 'STORAGE FEE' "$out")"
@@ -295,7 +295,7 @@ if [ -n "$admin" ]; then
 elif [ $DRY = 1 ]; then
 	say "pqconfig: would Init with demo identity A"; show "${cmd[@]}"
 else
-	out=$(tx "${cmd[@]}")
+	out=$(tx "${cmd[@]}") || true
 	check_tx "$out" "pqconfig.Init"
 	record call init "$CONFIG" "$(field 'TX HASH' "$out")" "$(field HEIGHT "$out")" "$IG" "$(field 'GAS USED' "$out")" "$(fee_for $IG)" \
 		"$(field 'STORAGE DELTA' "$out" | tr -dc 0-9)" "$(field 'STORAGE FEE' "$out")"
@@ -310,9 +310,9 @@ if [ -n "$council" ] && [ $NODE_UP = 1 ] && q vm/qrender "$COUNCIL:council/$coun
 elif [ $DRY = 1 ]; then
 	say "demo council: would create (2 of 2)"; show "${cmd[@]}"
 else
-	out=$(tx "${cmd[@]}")
+	out=$(tx "${cmd[@]}") || true
 	check_tx "$out" "pqcouncil.NewCouncil"
-	n=$(sed -n 's/^(\([0-9]*\) int)$/\1/p' <<<"$out" | head -1)
+	n=$(sed -n 's/^(\([0-9]*\) int)$/\1/p' <<<"$out" | sed -n 1p)
 	[ -n "$n" ] || die "NewCouncil returned no council number"
 	record call council "$n" "$(field 'TX HASH' "$out")" "$(field HEIGHT "$out")" "$CG" "$(field 'GAS USED' "$out")" "$(fee_for $CG)" \
 		"$(field 'STORAGE DELTA' "$out" | tr -dc 0-9)" "$(field 'STORAGE FEE' "$out")"
