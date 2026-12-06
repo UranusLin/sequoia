@@ -1,8 +1,11 @@
 // Package slhdsa verifies SLH-DSA signatures as specified in FIPS 205
 // (Stateless Hash-Based Digital Signature Standard, August 2024).
 //
-// Only signature verification is provided, and only for the parameter set
-// SLH-DSA-SHA2-128s. The package is pure: it keeps no state between calls.
+// Only signature verification is provided. Verify and VerifyInternal use
+// the parameter set SLH-DSA-SHA2-128s; Verify128f and VerifyInternal128f use
+// SLH-DSA-SHA2-128f. Both sets share the SHA2 security-category-1 hash
+// instantiation (FIPS 205, Section 11.2.1) and differ only in parameters.
+// The package is pure: it keeps no state between calls.
 //
 // Verify implements slh_verify (FIPS 205, Algorithm 24), the "pure" external
 // interface with a context string. VerifyInternal implements
@@ -18,6 +21,9 @@ const (
 	PublicKeySize = 32
 	// SignatureSize is the size in bytes of an SLH-DSA-SHA2-128s signature.
 	SignatureSize = 7856
+	// SignatureSize128f is the size in bytes of an SLH-DSA-SHA2-128f
+	// signature. SLH-DSA-SHA2-128f public keys are also PublicKeySize bytes.
+	SignatureSize128f = 17088
 
 	// maxContextLen is the largest context string allowed by slh_verify.
 	maxContextLen = 255
@@ -40,6 +46,17 @@ func Verify(pk, msg, sig, ctx []byte) bool {
 // already contains that encoding. Wrong-length inputs yield false.
 func VerifyInternal(pk, msg, sig []byte) bool {
 	return verifyInternal(sha2128s, pk, nil, msg, sig)
+}
+
+// Verify128f is Verify for the parameter set SLH-DSA-SHA2-128f.
+func Verify128f(pk, msg, sig, ctx []byte) bool {
+	return verifyPure(sha2128f, pk, msg, sig, ctx)
+}
+
+// VerifyInternal128f is VerifyInternal for the parameter set
+// SLH-DSA-SHA2-128f.
+func VerifyInternal128f(pk, msg, sig []byte) bool {
+	return verifyInternal(sha2128f, pk, nil, msg, sig)
 }
 
 // verifyPure is slh_verify (Algorithm 24) for parameter set p.

@@ -78,3 +78,6 @@ func newParams(name string, n, h, d, hp, a, k, lgw, m int) *params {
 
 // SLH-DSA-SHA2-128s (FIPS 205, Table 2).
 var sha2128s = newParams("SLH-DSA-SHA2-128s", 16, 63, 7, 9, 12, 14, 4, 30)
+
+// SLH-DSA-SHA2-128f (FIPS 205, Table 2).
+var sha2128f = newParams("SLH-DSA-SHA2-128f", 16, 66, 22, 3, 6, 33, 4, 34)

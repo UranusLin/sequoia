@@ -45,6 +45,14 @@ func TestParams(t *testing.T) {
 	if p.mdLen != 21 || p.treeLen != 7 || p.leafLen != 2 || p.treeBits != 54 || p.leafBits != 9 {
 		t.Fatalf("digest split: md=%d tree=%d leaf=%d bits=%d/%d", p.mdLen, p.treeLen, p.leafLen, p.treeBits, p.leafBits)
 	}
+
+	f := sha2128f
+	if f.pkLen != PublicKeySize || f.sigLen != SignatureSize128f {
+		t.Fatalf("128f sizes: pk=%d sig=%d", f.pkLen, f.sigLen)
+	}
+	if f.mdLen != 25 || f.treeLen != 8 || f.leafLen != 1 || f.treeBits != 63 || f.leafBits != 3 {
+		t.Fatalf("128f digest split: md=%d tree=%d leaf=%d bits=%d/%d", f.mdLen, f.treeLen, f.leafLen, f.treeBits, f.leafBits)
+	}
 }
 
 func TestCirclVectors(t *testing.T) {

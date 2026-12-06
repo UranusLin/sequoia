@@ -26,3 +26,27 @@ func TestGasVerify(t *testing.T) {
 		t.Fatal("valid signature rejected")
 	}
 }
+
+// SLH-DSA-SHA2-128f: one valid external-interface ACVP case (tgId 1,
+// tcId 1: 3,775-byte message, 189-byte context).
+func gas128fCase(t *testing.T) (pk, msg, sig, ctx []byte) {
+	for _, c := range acvpSHA2128f {
+		if c.tcID == 1 {
+			return mustHex(t, c.pk), mustHex(t, c.msg), mustHex(t, c.sig), mustHex(t, c.ctx)
+		}
+	}
+	t.Fatal("ACVP tcId 1 not found")
+	return nil, nil, nil, nil
+}
+
+func TestGas128fDecodeOnly(t *testing.T) {
+	pk, msg, sig, ctx := gas128fCase(t)
+	_, _, _, _ = pk, msg, sig, ctx
+}
+
+func TestGas128fVerify(t *testing.T) {
+	pk, msg, sig, ctx := gas128fCase(t)
+	if !Verify128f(pk, msg, sig, ctx) {
+		t.Fatal("valid signature rejected")
+	}
+}
