@@ -73,3 +73,11 @@ func TestPoW(t *testing.T) {
 		t.Fatal("difficulty 0 accepted")
 	}
 }
+
+// TestSolveFixed pins the first nonce for a fixed token, the same value the
+// website's solver (web/src/lib/pow.test.ts) must find.
+func TestSolveFixed(t *testing.T) {
+	if n := Solve([]byte("challenge-token"), 12); n != 12812 {
+		t.Fatalf("got %d", n)
+	}
+}

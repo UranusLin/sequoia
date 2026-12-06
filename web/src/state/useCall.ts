@@ -12,6 +12,7 @@ import {
   type Step,
 } from '../flows/signedCall';
 import type { PqidMessage } from '../lib/message';
+import type { PowProgress } from '../lib/pow';
 
 export type CallState = {
   step: Step | 'idle' | 'error';
@@ -27,6 +28,8 @@ export type CallState = {
   cause?: unknown;
   /** Whether this run talked to the offline simulator. */
   preview: boolean;
+  /** The relayer's proof of work, while it runs and once solved (Register). */
+  pow?: PowProgress;
 };
 
 export function useSignedCall(client: ChainClient = defaultClient) {
@@ -57,13 +60,14 @@ export function useSignedCall(client: ChainClient = defaultClient) {
       try {
         const spec = typeof specOrBuild === 'function' ? await specOrBuild() : specOrBuild;
         if (alive.current) setS((p) => ({ ...p, spec }));
-        const result = await signedCall(client, config.realms, spec, timed, (step, message, context) => {
+        const result = await signedCall(client, config.realms, spec, timed, (step, message, context, pow) => {
           if (!alive.current) return;
           setS((p) => ({
             ...p,
             step,
             message: message ?? p.message,
             context: context ?? p.context,
+            pow: pow ?? p.pow,
             signStarted: step === 'sign' ? performance.now() : p.signStarted,
           }));
         });

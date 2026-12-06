@@ -14,6 +14,7 @@ import { PQID_CONTEXT } from './message';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const data = (n: string) => readFileSync(join(here, '../chain/testdata', n), 'utf8');
+const DEADLINE = 120n; // the post's deadline, as tools/dev-stack.sh signed it (height + TTL)
 
 describe('msgCalls', () => {
   it('reads a real pqboard.Post MsgCall and its signature verifies', () => {
@@ -27,7 +28,7 @@ describe('msgCalls', () => {
     expect(call.args.slice(0, 3)).toEqual([
       id,
       'Welcome to the Sequoia demo board. This post was signed with SLH-DSA.',
-      '119',
+      DEADLINE.toString(),
     ]);
     const sig = fromB64(call.args[3]);
     expect(sig.length).toBe(7856);
@@ -42,7 +43,7 @@ describe('msgCalls', () => {
         0n,
         sha256(pk),
         nonce,
-        119n,
+        DEADLINE,
         utf8(`post|${call.args[1]}`),
       );
     expect(verify(pk, msg(0n), sig, utf8(PQID_CONTEXT))).toBe(true);

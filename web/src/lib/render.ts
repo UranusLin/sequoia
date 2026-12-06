@@ -78,12 +78,20 @@ export function keyValues(md: string): Record<string, string> {
 
 // ---- pqboard ----
 
-export type BoardRow = { height: number; id: string; key: string; text: string };
+/** One board row; `n` is the post number pqboard.PostMessage takes (null on a page without that column). */
+export type BoardRow = { height: number; id: string; key: string; text: string; n: number | null };
 
 export function parseBoard(md: string): BoardRow[] {
   const t = tableWith(md, 'height');
-  if (!t || t.header[1] !== 'author') return [];
-  return t.rows.map((r) => ({ height: Number(r[0].text), id: idOf(r[1]), key: r[2].text, text: r[3].text }));
+  if (!t || !t.header[1]?.startsWith('author')) return [];
+  const post = t.header.indexOf('post');
+  return t.rows.map((r) => ({
+    height: Number(r[0].text),
+    id: idOf(r[1]),
+    key: r[2].text,
+    text: r[3].text,
+    n: post >= 0 && r[post] ? Number(r[post].text) : null,
+  }));
 }
 
 // ---- pqnotary ----
@@ -92,7 +100,7 @@ export type Attestation = { height: number; id: string; key: string; hash: strin
 
 export function parseNotary(md: string): Attestation[] {
   const t = tableWith(md, 'height');
-  if (!t || t.header[1] !== 'identity') return [];
+  if (!t || !t.header[1]?.startsWith('identity')) return [];
   return t.rows.map((r) => ({
     height: Number(r[0].text),
     id: idOf(r[1]),

@@ -1,7 +1,10 @@
 // Progress of one signed call: fetch the digest, check it, sign, relay. On a
 // failed relay it says what happened and how to submit the same signed call
 // without the relayer.
-import { fromUtf8, shortHex, toHex } from '../lib/bytes';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { fromUtf8, shortHex, toB64, toHex } from '../lib/bytes';
+import type { PowProgress } from '../lib/pow';
+import { splitKeyPayload } from '../lib/message';
 import { useElapsed, type CallState } from '../state/useCall';
 import { NodeDownError, RelayError, type RelayCall } from '../chain/types';
 import { gnokeyCommand } from '../lib/gnokey';
@@ -19,14 +22,22 @@ const stepsFor = (preview: boolean) =>
     ],
     ['check', 'Decode them; check chain, realm, identity, key, deadline window, payload'],
     ['sign', 'Sign with SLH-DSA-SHA2-128s in a worker'],
+    [
+      'pow',
+      preview
+        ? 'Proof of work for the relayer (not needed: the preview has no relayer)'
+        : "Proof of work for the relayer's Register (bound to your public key)",
+    ],
     ['relay', preview ? 'Submit (offline preview: simulated, not a chain)' : 'Submit through the relayer'],
   ] as const;
-const order = ['digest', 'check', 'sign', 'relay', 'done'];
+const order = ['digest', 'check', 'sign', 'pow', 'relay', 'done'];
 
 export function FlowLog({ state, title }: { state: CallState; title: string }) {
   const elapsed = useElapsed(state.signStarted, state.step === 'sign');
   if (state.step === 'idle') return null;
-  const steps = stepsFor(state.preview);
+  // Only Register needs a proof of work; other calls do not list the step.
+  const needsPow = state.spec?.powSubject != null;
+  const steps = stepsFor(state.preview).filter(([k]) => k !== 'pow' || needsPow);
   const at = state.step === 'error' ? -1 : order.indexOf(state.step);
   const failedAt = state.step === 'error' ? stepOfError(state) : -1;
   const m = state.message;
@@ -59,6 +70,10 @@ export function FlowLog({ state, title }: { state: CallState; title: string }) {
                     {' '}
                     {(state.signMs / 1000).toFixed(2)} s in this browser
                   </span>
+                )}
+                {k === 'pow' && state.pow && status !== 'todo' && <PowLine p={state.pow} />}
+                {k === 'check' && m && status !== 'todo' && isKeyAction(m.action) && (
+                  <KeyBound payload={m.payload} action={m.action} />
                 )}
                 {k === 'check' && m && status !== 'todo' && (
                   <span className="flow-detail mono">
@@ -152,6 +167,7 @@ const labelOf = (e: RelayError) =>
     'too-large': 'Too large',
     'bad-request': 'Refused by the relayer',
     'not-allowed': 'Not on the allowlist',
+    'pow-refused': 'Proof of work refused',
     'node-error': 'Node error',
     timeout: 'Timed out',
     unreachable: 'Relayer offline',
@@ -183,7 +199,34 @@ function stepOfError(s: CallState) {
   if (!s.message) return 0;
   if (s.error?.startsWith('refused to sign')) return 1;
   if (s.signMs == null) return 2;
-  return 3;
+  const needsPow = s.spec?.powSubject != null;
+  if (needsPow && !s.pow?.done) return 3;
+  return needsPow ? 4 : 3;
+}
+
+const isKeyAction = (a: string) => ['register', 'bind', 'rotate', 'rotate-new'].includes(a);
+
+function KeyBound({ payload, action }: { payload: Uint8Array; action: string }) {
+  const k = splitKeyPayload(payload);
+  if (!k) return <span className="flow-detail flow-warn">malformed key payload</span>;
+  return (
+    <span className="flow-detail key-bound" data-testid="key-bound">
+      {action === 'register' || action === 'bind' ? 'binds this key' : 'rotates to this key'}:{' '}
+      <span className="mono">{k.param}</span>, public key <span className="mono wrap">{toB64(k.pk)}</span>,
+      SHA-256 <span className="mono wrap">{toHex(sha256(k.pk))}</span>
+    </span>
+  );
+}
+
+/** Honest progress: hashes tried and rate, and the expected count; a geometric search has no percentage. */
+function PowLine({ p }: { p: PowProgress }) {
+  const rate = p.ms > 0 ? Math.round((p.tried / p.ms) * 1000) : 0;
+  return (
+    <span className="flow-detail mono" data-testid="pow-progress">
+      {p.bits} bits (about {fmt(2 ** p.bits)} hashes on average) · {fmt(p.tried)} tried
+      {rate ? ` · ${fmt(rate)}/s` : ''} · {(p.ms / 1000).toFixed(1)} s{p.done ? ' · solved' : ''}
+    </span>
+  );
 }
 
 const truncate = (s: string, n = 60) => (s.length > n ? s.slice(0, n) + '…' : s);

@@ -393,6 +393,10 @@ func (s *Server) fund(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "id must be a standalone pqid ID: pq1 followed by 64 hex digits")
 		return
 	}
+	if f, ok := s.ledger.Get(req.ID); ok {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": errFunded.Error(), "status": f.Status, "txHash": f.TxHash, "height": f.Height})
+		return
+	}
 	if req.PoW == nil {
 		writeErr(w, http.StatusPreconditionRequired, `a proof of work is required: POST /v1/challenge {"action": "fund", "subject": <id>}, solve it, send it as "pow"`)
 		return
@@ -401,10 +405,6 @@ func (s *Server) fund(w http.ResponseWriter, r *http.Request) {
 	nonce, err2 := strconv.ParseUint(req.PoW.Nonce, 10, 64)
 	if err1 != nil || err2 != nil {
 		writeErr(w, http.StatusBadRequest, "pow.challenge must be base64 and pow.nonce a decimal uint64")
-		return
-	}
-	if f, ok := s.ledger.Get(req.ID); ok {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": errFunded.Error(), "status": f.Status, "txHash": f.TxHash, "height": f.Height})
 		return
 	}
 	if err := s.pow.Verify(guard.ActionFund, req.ID, tok, nonce); err != nil {

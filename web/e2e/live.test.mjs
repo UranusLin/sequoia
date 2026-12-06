@@ -27,7 +27,9 @@ const RELAYER = env.VITE_RELAYER_URL;
 const BOARD = env.VITE_REALM_PQBOARD;
 const SIGN_TIMEOUT = 90_000;
 
-const results = { base: BASE, rpc: RPC, relayer: RELAYER, at: new Date().toISOString(), calls: [] };
+const FUNDER = env.VITE_DEMO_FUNDER_URL;
+const VAULT = env.VITE_REALM_PQVAULT;
+const results = { base: BASE, rpc: RPC, relayer: RELAYER, at: new Date().toISOString(), calls: [], pow: [] };
 let browser;
 
 async function abci(path, data) {
@@ -79,7 +81,25 @@ async function register(page) {
   assert.match(id, /^pq1[0-9a-f]{64}$/);
   const r = await receipt(page.locator('.keypanel .flow'));
   results.calls.push({ call: 'pqid.Register', id, ...r });
+  // The flow log showed the key being bound, in full: the same key the panel shows.
+  const pk = (await page.locator('[data-testid=pk-b64]').textContent()).trim();
+  assert.match(pk, /^[A-Za-z0-9+/]{43}=$/);
+  assert.ok(
+    (await page.locator('.keypanel [data-testid=key-bound]').textContent()).includes(pk),
+    'key bound shown',
+  );
+  results.pow.push({
+    for: 'relayer Register',
+    ...powOf(await page.locator('.keypanel [data-testid=pow-progress]').textContent()),
+  });
   return id;
+}
+
+/** "22 bits (about 4,194,304 hashes on average) · 1,234,567 tried · 1,100,000/s · 1.1 s · solved" */
+function powOf(text) {
+  const m = /(\d+) bits .*· ([\d,]+) tried.* · ([\d.]+) s · solved/.exec(text);
+  assert.ok(m, `proof of work not solved: ${text}`);
+  return { bits: Number(m[1]), tried: Number(m[2].replace(/,/g, '')), seconds: Number(m[3]) };
 }
 
 async function receipt(flow) {
@@ -141,7 +161,7 @@ test('board: key, register through the relayer, sign, post, read back from the r
   );
   // And independently from the node.
   const md = await abci('vm/qrender', `${BOARD}:`);
-  assert.ok(md.includes(`| ${r.height} | [${id.slice(0, 10)}...${id.slice(-4)}](`), 'row on the realm page');
+  assert.ok(md.includes(`| ${r.height} | [${id.slice(0, 13)}...${id.slice(-6)}](`), 'row on the realm page');
   // The page checked the deadline window it read from the realm.
   const detail = await page.locator('.compose ~ .flow .flow-detail').textContent();
   assert.match(detail, /window 28,800/);
@@ -153,6 +173,49 @@ test('board: key, register through the relayer, sign, post, read back from the r
   await page.getByRole('button', { name: 'Re-verify from the chain' }).click();
   await page.locator('#verify .verdict').waitFor();
   assert.match(await page.locator('#verify .verdict').textContent(), /^Valid\s+noble: valid/);
+  assert.deepEqual(offsite, []);
+  await ctx.close();
+});
+
+test('vault: the demo funder deposits once (proof of work), then a signed withdrawal through the relayer', async () => {
+  const { ctx, page, offsite } = await newPage();
+  const id = await register(page);
+  await page.locator('#vault').scrollIntoViewIfNeeded();
+  // Value is at stake: the page names the identity in full.
+  assert.ok((await page.locator('#vault').textContent()).includes(id), 'full ID on the vault plate');
+  await page.getByRole('button', { name: /Fund my identity/ }).click();
+  await page.locator('#vault [data-testid=fund-ok]').waitFor({ timeout: SIGN_TIMEOUT });
+  const fund = await page.locator('#vault [data-testid=fund-ok]').textContent();
+  const m = /deposited ([\d,]+) ugnot at height (\d+), gas ([\d,]+)/.exec(fund);
+  assert.ok(m, fund);
+  results.calls.push({
+    call: 'pqvault.Deposit (demo funder)',
+    id,
+    height: Number(m[2]),
+    gasUsed: Number(m[3].replace(/,/g, '')),
+  });
+  results.pow.push({
+    for: 'funder Fund',
+    ...powOf(await page.locator('#vault [data-testid=fund-pow]').textContent()),
+  });
+  assert.equal(await abci('vm/qeval', `${VAULT}.BalanceOf("${id}")`), '(1000000 int64)');
+  // Once per identity: the funder refuses the same identity again (asked directly).
+  const again = await fetch(`${FUNDER}/v1/fund`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id }),
+  });
+  assert.equal(again.status, 409);
+  // Withdraw to a fresh address through the relayer.
+  const to = 'g1v4exjmjlta047h6lta047h6lta047h6lv8sj8d';
+  const before = await balance(to);
+  await page.locator('#vault input').first().fill(to);
+  await page.locator('#vault input').nth(1).fill('250000');
+  await page.getByRole('button', { name: 'Sign and withdraw' }).click();
+  const r = await receipt(page.locator('#vault .flow'));
+  results.calls.push({ call: 'pqvault.Withdraw', id, ...r });
+  assert.equal(await abci('vm/qeval', `${VAULT}.BalanceOf("${id}")`), '(750000 int64)');
+  assert.notEqual(await balance(to), before);
   assert.deepEqual(offsite, []);
   await ctx.close();
 });

@@ -212,9 +212,12 @@ export function Verify() {
             </ul>
           )}
           <p className="small muted">
-            pqboard stores no signature, nonce or deadline with a post. The page takes the signature and
-            deadline from the post's transaction in its block, the key from <code>pqid.KeyOf</code> and the
-            nonce from pqid's activity log, then rebuilds the message.
+            pqboard stores, with each post, the nonce, epoch and key ID that pqid verified and the deadline,
+            not the 7,856-byte signature. <code>pqboard.PostMessage(n)</code> rebuilds the exact signed bytes
+            from them; the key comes from <code>pqid.KeyAt</code> (every key the identity ever held, so this
+            works after a rotation) and the signature from the post's transaction in its block. The page
+            encodes nothing: it checks that the rebuilt message names this identity, realm, text and deadline,
+            then verifies.
           </p>
         </div>
       )}

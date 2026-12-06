@@ -25,7 +25,9 @@ import { useSignedCall } from '../state/useCall';
 import { FlowLog } from '../components/FlowLog';
 import { Code, Id, Note, Plate } from '../components/ui';
 import { goString } from '../lib/message';
-import { toHex, utf8 } from '../lib/bytes';
+import { fromB64, toHex, utf8 } from '../lib/bytes';
+import { workerPow } from '../crypto/signer';
+import type { PowChallenge, PowProgress } from '../lib/pow';
 import { workerKeygen } from '../crypto/signer';
 import { standaloneId, PARAM_128S } from '../lib/ids';
 import { keyValues, parseCouncil, parseNotary, type Attestation, type CouncilView } from '../lib/render';
@@ -72,20 +74,37 @@ type FundResult = {
   txHash: string | null;
 };
 
-async function demoFund(id: string): Promise<FundResult> {
-  let r: Response;
-  try {
-    r = await fetch(config.demoFunderUrl.replace(/\/+$/, '') + '/v1/fund', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id }),
-    });
-  } catch {
-    throw new Error(`The demo funder at ${config.demoFunderUrl} did not answer.`);
-  }
-  const body = (await r.json().catch(() => ({}))) as Partial<FundResult> & { error?: string };
-  if (!r.ok) throw new Error(body.error ?? `demo funder: HTTP ${r.status}`);
-  return body as FundResult;
+/**
+ * The demo funder (relayer/cmd/funder): a proof-of-work challenge bound to the
+ * identity, solved in the worker with progress, then one deposit, once per
+ * identity ever.
+ */
+async function demoFund(id: string, onPow: (p: PowProgress) => void): Promise<FundResult> {
+  const base = config.demoFunderUrl.replace(/\/+$/, '');
+  const post = async (path: string, body: unknown) => {
+    let r: Response;
+    try {
+      r = await fetch(base + path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    } catch {
+      throw new Error(`The demo funder at ${config.demoFunderUrl} did not answer.`);
+    }
+    const j = (await r.json().catch(() => ({}))) as Record<string, unknown> & { error?: string };
+    if (!r.ok) throw new Error(j.error ?? `demo funder: HTTP ${r.status}`);
+    return j;
+  };
+  const ch = (await post('/v1/challenge', { action: 'fund', subject: id })) as unknown as PowChallenge;
+  const bits = ch.difficulty;
+  onPow({ tried: 0, ms: 0, bits });
+  const sol = await workerPow(fromB64(ch.challenge), bits, (p) => onPow({ ...p, bits }));
+  onPow({ tried: sol.tried, ms: sol.ms, bits, done: true });
+  return (await post('/v1/fund', {
+    id,
+    pow: { challenge: ch.challenge, nonce: sol.nonce },
+  })) as unknown as FundResult;
 }
 
 async function balanceOf(c: ChainClient, id: string) {
@@ -99,7 +118,9 @@ export function Vault() {
   const [amount, setAmount] = useState('250000');
   const [balance, setBalance] = useState<number | null>(null);
   const [demoBalance, setDemoBalance] = useState<number | null>(null);
-  const [fund, setFund] = useState<{ busy?: boolean; ok?: FundResult; error?: string }>({});
+  const [fund, setFund] = useState<{ busy?: boolean; ok?: FundResult; error?: string; pow?: PowProgress }>(
+    {},
+  );
   const [err, setErr] = useState('');
 
   const refresh = useCallback(async () => {
@@ -123,10 +144,15 @@ export function Vault() {
   async function liveFund() {
     if (!ident) return;
     setFund({ busy: true });
+    let last: PowProgress | undefined;
     try {
-      setFund({ ok: await demoFund(ident.id) });
+      const ok = await demoFund(ident.id, (pow) => {
+        last = pow;
+        setFund({ busy: true, pow });
+      });
+      setFund({ ok, pow: last });
     } catch (e) {
-      setFund({ error: (e as Error).message });
+      setFund({ error: (e as Error).message, pow: last });
     }
     refresh();
   }
@@ -157,7 +183,7 @@ export function Vault() {
             {isPreview
               ? 'The preview credits 5 GNOT directly.'
               : funder
-                ? 'On this local testnet a separate demo funder (tools/demo-funder) makes one fixed deposit per identity from its own throwaway key. It can only call Deposit, for an active pq1 identity, once each.'
+                ? 'A separate demo funder (relayer/cmd/funder) makes one fixed deposit per identity, ever, from its own throwaway key, after a few seconds of proof of work bound to your identity. It can only call Deposit, for an active pq1 identity, within a total and a daily cap.'
                 : 'Use gnokey (command below) from any funded account.'}
           </Note>
           <Note label="Limit">
@@ -178,7 +204,7 @@ export function Vault() {
             Demo identity <LiveTag />
           </p>
           <p className="small">
-            <Id id={config.demoIdentity} /> holds{' '}
+            <Id id={config.demoIdentity} full /> holds{' '}
             <strong className="mono">{demoBalance == null ? '–' : `${fmt(demoBalance)} ugnot`}</strong>,
             funded by the dev stack. You cannot withdraw it: you do not hold its key, and no account can sign
             for it. That is the point.
@@ -188,7 +214,7 @@ export function Vault() {
       <NeedsKey>
         <div className="form-grid">
           <p className="small">
-            Your identity's balance{' '}
+            Your identity {ident && <Id id={ident.id} full />} has a balance of{' '}
             <strong className="mono">{balance == null ? '–' : `${fmt(balance)} ugnot`}</strong>{' '}
             {!isPreview && <LiveTag>read from the realm</LiveTag>}{' '}
             <button type="button" className="link" onClick={refresh}>
@@ -206,8 +232,15 @@ export function Vault() {
               <button type="button" className="btn" onClick={liveFund} disabled={fund.busy || !!fund.ok}>
                 {fund.busy ? 'Funding…' : 'Fund my identity (testnet demo, 1,000,000 ugnot)'}
               </button>
+              {fund.pow && (
+                <span className="small mono" data-testid="fund-pow">
+                  proof of work: {fund.pow.bits} bits (about {fmt(2 ** fund.pow.bits)} hashes on average),{' '}
+                  {fmt(fund.pow.tried)} tried in {(fund.pow.ms / 1000).toFixed(1)} s
+                  {fund.pow.done ? ', solved' : ''}
+                </span>
+              )}
               {fund.ok && (
-                <span className="small mono">
+                <span className="small mono" data-testid="fund-ok">
                   deposited {fmt(fund.ok.amountUgnot)} ugnot at height {fund.ok.height ?? '?'}, gas{' '}
                   {fund.ok.gasUsed != null ? fmt(fund.ok.gasUsed) : '?'}
                 </span>
@@ -459,7 +492,7 @@ function LiveCouncil() {
                 {view.members.map((m) => (
                   <tr key={m.id}>
                     <td>
-                      <Id id={m.id} />
+                      <Id id={m.id} full />
                     </td>
                     <td>{m.status}</td>
                     <td>{m.confirmed}</td>
@@ -617,10 +650,10 @@ export function Council() {
               </p>
               <ul className="tally">
                 <li className={approved(ident!.id) ? 'ok' : ''}>
-                  you, <Id id={ident!.id} /> {approved(ident!.id) ? '· approved' : ''}
+                  you, <Id id={ident!.id} full /> {approved(ident!.id) ? '· approved' : ''}
                 </li>
                 <li className={approved(setup.second.id) ? 'ok' : ''}>
-                  second key, <Id id={setup.second.id} /> {approved(setup.second.id) ? '· approved' : ''}
+                  second key, <Id id={setup.second.id} full /> {approved(setup.second.id) ? '· approved' : ''}
                 </li>
               </ul>
               <p className="tally-state">
@@ -695,11 +728,11 @@ function LiveAdmin() {
         <dl className="specimen">
           <div>
             <dt>admin</dt>
-            <dd>{v.admin ? <Id id={v.admin} /> : 'none: Init not called yet'}</dd>
+            <dd>{v.admin ? <Id id={v.admin} full /> : 'none: Init not called yet'}</dd>
           </div>
           <div>
             <dt>pending admin</dt>
-            <dd>{v.pending ? <Id id={v.pending} /> : 'none'}</dd>
+            <dd>{v.pending ? <Id id={v.pending} full /> : 'none'}</dd>
           </div>
           <div>
             <dt>message</dt>
@@ -708,7 +741,8 @@ function LiveAdmin() {
           <div>
             <dt>deployer</dt>
             <dd>
-              <Id id={v.deployer} /> <span className="small muted">(may call Init once; no power after)</span>
+              <Id id={v.deployer} full />{' '}
+              <span className="small muted">(may call Init once; no power after)</span>
             </dd>
           </div>
         </dl>
@@ -787,7 +821,7 @@ export function Admin() {
             </div>
             {state && (
               <p className="small">
-                admin <Id id={state.admin} /> · message “{state.message}”
+                admin <Id id={state.admin} full /> · message “{state.message}”
               </p>
             )}
           </div>

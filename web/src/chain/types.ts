@@ -40,6 +40,8 @@ export type RelayerHealth = {
   };
 };
 
+import type { PowChallenge, PowSolution } from '../lib/pow';
+
 export interface ChainClient {
   readonly kind: 'mock' | 'rpc';
   readonly chainId: string;
@@ -51,7 +53,9 @@ export interface ChainClient {
   /** vm/qeval: raw result, e.g. `("…" string)`. */
   eval(realm: string, expr: string): Promise<string>;
   /** Submits realm.func(args...) through the relayer; args as gnokey -args strings. */
-  relay(realm: string, func: string, args: string[]): Promise<RelayResult>;
+  relay(realm: string, func: string, args: string[], pow?: PowSolution): Promise<RelayResult>;
+  /** The relayer's proof-of-work challenge for registering a public key; absent in the preview (no relayer). */
+  powChallenge?(subject: string): Promise<PowChallenge>;
   txStatus(hash: string): Promise<TxStatus>;
   /** The raw transactions of the block at `height` (RPC `block`); absent in the preview. */
   blockTxs?(height: number): Promise<Uint8Array[]>;
@@ -62,7 +66,7 @@ export class ChainError extends Error {}
 /** The node did not answer (network error or HTTP error from the RPC endpoint). */
 export class NodeDownError extends ChainError {}
 
-export type RelayCall = { realm: string; func: string; args: string[] };
+export type RelayCall = { realm: string; func: string; args: string[]; pow?: PowSolution };
 
 export type RelayFailure =
   | 'refused-in-simulation' // 422, broadcast false: the realm refused it, nothing paid
@@ -73,6 +77,7 @@ export type RelayFailure =
   | 'too-large' // 413
   | 'bad-request' // 400
   | 'not-allowed' // 403
+  | 'pow-refused' // 428 or 403: proof of work missing, wrong or reused
   | 'node-error' // 502
   | 'timeout' // 504: may still land
   | 'unreachable' // the relayer did not answer at all

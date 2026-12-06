@@ -1,5 +1,6 @@
 // The relayer HTTP API (relayer/server.go, docs/relayer.md), isolated here:
 //   POST /v1/relay {realm, func, args}   GET /v1/config   GET /v1/health
+import type { PowChallenge, PowSolution } from '../lib/pow';
 import {
   ChainError,
   RelayError,
@@ -36,7 +37,9 @@ function failureOf(status: number, body: RelayBody): RelayFailure {
     case 400:
       return 'bad-request';
     case 403:
-      return 'not-allowed';
+      return /proof of work/.test(body.error ?? '') ? 'pow-refused' : 'not-allowed';
+    case 428:
+      return 'pow-refused';
     case 502:
       return 'node-error';
     case 504:
@@ -60,6 +63,8 @@ function explain(f: RelayFailure, body: RelayBody, status: number): string {
       return `The relayer's queue is full. Try again in ${body.retryAfterSeconds ?? 'a few'} seconds.`;
     case 'too-large':
       return `The relayer refused the request as too large: ${e}`;
+    case 'pow-refused':
+      return `The relayer refused the proof of work: ${e}`;
     case 'timeout':
       return `The relayer gave up waiting for the chain; the call may still be included. Check the realm before retrying.`;
     default:
@@ -93,8 +98,26 @@ export class RelayerClient {
     return (await r.json()) as RelayerConfig;
   }
 
-  async relay(realm: string, func: string, args: string[]): Promise<RelayResult> {
-    const call: RelayCall = { realm, func, args };
+  /** POST /v1/challenge: a proof-of-work challenge bound to the public key to be registered. */
+  async challenge(action: 'register', subject: string): Promise<PowChallenge> {
+    let r: Response;
+    try {
+      r = await this.f(this.url('/v1/challenge'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action, subject }),
+      });
+    } catch {
+      throw new ChainError(`The relayer at ${this.baseUrl} did not answer.`);
+    }
+    const body = (await r.json().catch(() => ({}))) as Partial<PowChallenge> & { error?: string };
+    if (!r.ok || !body.challenge || !body.difficulty)
+      throw new ChainError(`relayer /v1/challenge: ${body.error ?? `HTTP ${r.status}`}`);
+    return body as PowChallenge;
+  }
+
+  async relay(realm: string, func: string, args: string[], pow?: PowSolution): Promise<RelayResult> {
+    const call: RelayCall = { realm, func, args, ...(pow ? { pow } : {}) };
     let r: Response;
     try {
       r = await this.f(this.url('/v1/relay'), {

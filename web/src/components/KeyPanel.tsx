@@ -7,8 +7,9 @@ import { client, isPreview } from '../chain';
 import { config } from '../chain/config';
 import { deadlineFromNow, registerSpec } from '../flows/signedCall';
 import { listKeys, parseKeyFile, type StoredKey } from '../crypto/keystore';
-import { keyId } from '../lib/ids';
-import { shortHex } from '../lib/bytes';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { keyId, PARAM_128S } from '../lib/ids';
+import { toB64, toHex } from '../lib/bytes';
 import { goString } from '../lib/message';
 import { evalString } from '../chain/types';
 
@@ -107,7 +108,13 @@ export function KeyPanel() {
             </div>
             <div>
               <dt>public key</dt>
-              <dd className="mono">{shortHex(ident.pk, 12, 8)} · 32 bytes</dd>
+              <dd className="mono wrap" data-testid="pk-b64">
+                {toB64(ident.pk)}
+              </dd>
+            </div>
+            <div>
+              <dt>SHA-256 of the key</dt>
+              <dd className="mono wrap">{toHex(sha256(ident.pk))}</dd>
             </div>
             <div>
               <dt>status</dt>
@@ -116,6 +123,14 @@ export function KeyPanel() {
           </dl>
         )}
       </div>
+      {ident && !registered && (
+        <p className="small" data-testid="register-binds">
+          Registering asks you to sign a message that binds exactly this key ({PARAM_128S}, the public key and
+          SHA-256 above) to the identity {ident.id}. Before signing, the page checks that the realm's message
+          names this key and no other, and shows the key it binds in the log below.
+          {!isPreview && ' The relayer also asks for a few seconds of proof of work, bound to this key.'}
+        </p>
+      )}
       <div className="actions">
         <button type="button" className="btn" onClick={() => generate()} disabled={generating}>
           {generating ? 'Generating…' : ident ? 'Generate a new key' : 'Generate a key'}

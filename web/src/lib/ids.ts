@@ -29,10 +29,15 @@ export const keyId = (pk: Uint8Array): string => toHex(sha256(pk).subarray(0, 8)
 
 export const PARAM_128S = 'SLH-DSA-SHA2-128s';
 
-/** pqid.ShortID: how Render pages print an ID. */
+/**
+ * pqid.ShortID: how Render pages print an ID in dense lists, the first 13 and
+ * the last 6 characters (64 bits of a standalone ID). Keys can be ground until
+ * an abbreviation looks like another's, so the site shows full IDs wherever
+ * value or authority is at stake and never compares abbreviations.
+ */
 export const shortId = (id: string): string =>
-  id.length <= 16 ? id : `${id.slice(0, 10)}...${id.slice(-4)}`;
+  id.length <= 22 ? id : `${id.slice(0, 13)}...${id.slice(-6)}`;
 
-/** pqid.ShortID with an ellipsis, for display ("pq1f4efe59…2c77"); the full ID goes in title and copy. */
+/** pqid.ShortID with an ellipsis, for display ("pq1f4efe59a1b…9c2c77"); the full ID goes in title and copy. */
 export const shortenId = (id: string): string =>
-  id.length <= 16 ? id : `${id.slice(0, 10)}…${id.slice(-4)}`;
+  id.length <= 22 ? id : `${id.slice(0, 13)}…${id.slice(-6)}`;

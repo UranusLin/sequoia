@@ -3,6 +3,7 @@
 // builds messages; it only moves bytes.
 import { fromB64, fromHex, fromUtf8, toB64, utf8 } from '../lib/bytes';
 import { RelayerClient } from './relayer';
+import type { PowChallenge, PowSolution } from '../lib/pow';
 import {
   ChainError,
   NodeDownError,
@@ -90,9 +91,14 @@ export class RpcChain implements ChainClient {
     return this.query('vm/qeval', `${realm}.${expr}`);
   }
 
-  async relay(realm: string, func: string, args: string[]): Promise<RelayResult> {
+  async relay(realm: string, func: string, args: string[], pow?: PowSolution): Promise<RelayResult> {
     if (!this.relayer) throw new ChainError('no relayer configured (VITE_RELAYER_URL)');
-    return this.relayer.relay(realm, func, args);
+    return this.relayer.relay(realm, func, args, pow);
+  }
+
+  powChallenge(subject: string): Promise<PowChallenge> {
+    if (!this.relayer) throw new ChainError('no relayer configured (VITE_RELAYER_URL)');
+    return this.relayer.challenge('register', subject);
   }
 
   relayerHealth(): Promise<RelayerHealth | null> {

@@ -1,0 +1,143 @@
+// The pre-sign registry cross-check (a node whose Digest helper returns a
+// future nonce or another epoch is refused) and the relayer's proof of work
+// for Register.
+import { describe, expect, it } from 'vitest';
+import { keygen, sign } from '../crypto/slh';
+import { fromB64, toB64 } from '../lib/bytes';
+import { encodeMessage } from '../lib/encode';
+import { parseMessage } from '../lib/message';
+import { solve } from '../lib/pow';
+import { standaloneId, PARAM_128S } from '../lib/ids';
+import { MockChain } from '../chain/mock';
+import { defaultRealms as R } from '../chain/config';
+import { evalString } from '../chain/types';
+import type { PowSolution } from '../lib/pow';
+import {
+  deadlineFromNow,
+  postSpec,
+  registerSpec,
+  signedCall,
+  TTL,
+  type Signer,
+  type Step,
+} from './signedCall';
+
+function signer(): Signer {
+  const { pk, sk } = keygen();
+  return { pk, sign: async (m) => sign(sk, m) };
+}
+
+/** A node that answers Digest helpers with one field changed, and the registry's read functions honestly. */
+function lyingDigests(chain: MockChain, change: { nonce?: bigint; epoch?: bigint }): MockChain {
+  const lying = Object.create(chain) as MockChain;
+  lying.eval = async (realm, expr) => {
+    const raw = await chain.eval(realm, expr);
+    if (!/^Digest/.test(expr)) return raw;
+    const m = parseMessage(fromB64(evalString(raw)));
+    const b = encodeMessage(
+      m.chainId,
+      m.pqidPath,
+      m.action,
+      m.caller,
+      m.id,
+      m.epoch + (change.epoch ?? 0n),
+      m.keyHash,
+      m.nonce + (change.nonce ?? 0n),
+      m.deadline,
+      m.payload,
+    );
+    return `(${JSON.stringify(toB64(b))} string)`;
+  };
+  return lying;
+}
+
+describe('registry cross-check before signing', () => {
+  it('refuses a future nonce or another epoch from a Digest helper, and signs nothing', async () => {
+    const chain = new MockChain('dev', R, 1);
+    const s = signer();
+    await signedCall(chain, R, registerSpec(R, s.pk, await deadlineFromNow(chain)), s);
+    const id = standaloneId(PARAM_128S, s.pk);
+    let signed = 0;
+    const spy: Signer = { pk: s.pk, sign: async (m) => (signed++, s.sign(m)) };
+    for (const [change, want] of [
+      [{ nonce: 1n }, /nonce 1, pqid.RealmNonceOf.* says 0/],
+      [{ epoch: 1n }, /epoch 1, pqid.EpochOf says 0/],
+    ] as const) {
+      await expect(
+        signedCall(lyingDigests(chain, change), R, postSpec(R, id, 'hi', await deadlineFromNow(chain)), spy),
+      ).rejects.toThrow(want);
+    }
+    expect(signed).toBe(0);
+    // Honest digests pass.
+    await signedCall(chain, R, postSpec(R, id, 'hi', await deadlineFromNow(chain)), spy);
+    expect(signed).toBe(1);
+  });
+
+  it('refuses a register message at a non-zero nonce, or for an identity that already exists', async () => {
+    const chain = new MockChain('dev', R, 1);
+    const s = signer();
+    await expect(
+      signedCall(
+        lyingDigests(chain, { nonce: 3n }),
+        R,
+        registerSpec(R, s.pk, await deadlineFromNow(chain)),
+        s,
+      ),
+    ).rejects.toThrow(/epoch 0 and nonce 0/);
+    await signedCall(chain, R, registerSpec(R, s.pk, await deadlineFromNow(chain)), s);
+    // A node that still serves a register digest for an existing identity.
+    const stale = Object.create(chain) as MockChain;
+    const fresh = new MockChain('dev', R, 1);
+    stale.eval = (realm, expr) =>
+      /^DigestRegister/.test(expr) ? fresh.eval(realm, expr) : chain.eval(realm, expr);
+    await expect(
+      signedCall(stale, R, registerSpec(R, s.pk, await deadlineFromNow(chain)), s),
+    ).rejects.toThrow(/Status says "active"/);
+  });
+
+  it('uses a short deadline', () => expect(TTL).toBeLessThanOrEqual(50));
+});
+
+describe('proof of work for Register', () => {
+  it('solves the relayer challenge after signing and sends it with the call; other calls send none', async () => {
+    const chain = new MockChain('dev', R, 1);
+    const sent: (PowSolution | undefined)[] = [];
+    const withRelayer = Object.create(chain) as MockChain & {
+      powChallenge(subject: string): Promise<{ challenge: string; difficulty: number; expiresAt: number }>;
+    };
+    let subject = '';
+    withRelayer.powChallenge = async (s) => {
+      subject = s;
+      return { challenge: toB64(new TextEncoder().encode('tok')), difficulty: 8, expiresAt: 0 };
+    };
+    withRelayer.relay = (realm, func, args, pow) => {
+      sent.push(pow);
+      return chain.relay(realm, func, args);
+    };
+    const s = signer();
+    const steps: Step[] = [];
+    await signedCall(
+      withRelayer,
+      R,
+      registerSpec(R, s.pk, await deadlineFromNow(chain)),
+      s,
+      (st, _m, _c, p) => {
+        steps.push(st);
+        if (p?.done) expect(p.bits).toBe(8);
+      },
+      async (token, bits, onProgress) => {
+        const r = solve(token, bits);
+        onProgress({ tried: r.tried, ms: r.ms });
+        return { nonce: r.nonce.toString(), tried: r.tried, ms: r.ms };
+      },
+    );
+    expect(subject).toBe(toB64(s.pk));
+    expect(steps.indexOf('sign')).toBeLessThan(steps.indexOf('pow'));
+    expect(steps.indexOf('pow')).toBeLessThan(steps.indexOf('relay'));
+    expect(sent[0]?.challenge).toBe(toB64(new TextEncoder().encode('tok')));
+    const id = standaloneId(PARAM_128S, s.pk);
+    await signedCall(withRelayer, R, postSpec(R, id, 'hi', await deadlineFromNow(chain)), s);
+    expect(sent[1]).toBeUndefined();
+    expect(fromB64(sent[0]!.challenge).length).toBe(3);
+  });
+});

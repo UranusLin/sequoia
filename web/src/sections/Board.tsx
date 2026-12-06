@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { client, isPreview } from '../chain';
 import { config } from '../chain/config';
-import type { MockChain } from '../chain/mock';
+import { RECORDED_GAS, type MockChain } from '../chain/mock';
 import { deadlineFromNow, postSpec } from '../flows/signedCall';
 import { useIdentity } from '../state/identity';
 import { useSignedCall } from '../state/useCall';
@@ -15,14 +15,19 @@ import { CrossSection } from '../components/CrossSection';
 import { TraceLegend } from '../components/TraceLegend';
 import { PQID_CONTEXT } from '../lib/message';
 
+const mgas = (n: number) => `${(n / 1e6).toFixed(1)} M`;
+
 const gno = `func Post(cur realm, id string, text string, deadline int64, sig []byte) {
 	payload := postPayload(text)                         // "post|" + text
 	if next := NextPostAt(id); runtime.ChainHeight() < next {
 		panic("pqboard: cooldown; ...")                  // before any signature work
 	}
-	_, key := pqid.Authorize(cross(cur), id, deadline, payload, sig)
-	posts.Set(seqKey(posts.Size()), &post{id: id, key: key, ...})
-}`;
+	nonce, epoch, key := pqid.Authorize(cross(cur), id, deadline, payload, sig)
+	posts.Set(seqKey(posts.Size()), &post{id: id, key: key, nonce: nonce, epoch: epoch, deadline: deadline, ...})
+}
+
+// PostMessage(n) rebuilds the bytes post n's author signed, from what is stored.
+func PostMessage(n int) string { ... pqid.AuthorizedMessage(selfPath, p.id, p.epoch, p.nonce, p.deadline, "post|"+p.text) }`;
 
 export function Board() {
   const { ident, registered, signer, lastSignMs } = useIdentity();
@@ -76,8 +81,9 @@ export function Board() {
           <Note label={isPreview ? 'Measured' : 'Gas'}>
             {isPreview ? (
               <>
-                <code>pqid.Register</code> 49.9 M and 51.4 M gas, <code>pqboard.Post</code> 53.6 M, submitted
-                by a relayer on gnodev. Source: docs/e2e-gnodev.md, steps 3 and 11.
+                <code>pqid.Register</code> {mgas(RECORDED_GAS.Register)}, <code>pqboard.Post</code>{' '}
+                {mgas(RECORDED_GAS.Post)} gas, submitted by a relayer on gnodev. Source: docs/e2e-gnodev.md,
+                steps 3 and 11.
               </>
             ) : (
               <>

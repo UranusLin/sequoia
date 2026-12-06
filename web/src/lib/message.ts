@@ -131,3 +131,11 @@ export function keyPayload(param: string, pk: Uint8Array): Uint8Array {
 
 /** A Go string literal. JSON string syntax is a subset of Go's interpreted string literals. */
 export const goString = (s: string): string => JSON.stringify(s);
+
+/** lp(parameter set) || pk, decoded: the key a registration or rotation binds, shown in full. */
+export function splitKeyPayload(p: Uint8Array): { param: string; pk: Uint8Array } | null {
+  if (p.length < 4) return null;
+  const n = new DataView(p.buffer, p.byteOffset).getUint32(0);
+  if (p.length !== 4 + n + 32) return null;
+  return { param: fromUtf8(p.subarray(4, 4 + n)), pk: p.subarray(4 + n) };
+}

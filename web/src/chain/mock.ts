@@ -12,6 +12,7 @@ import { encodeMessage } from '../lib/encode';
 import { keyId, shortId, standaloneId, PARAM_128S } from '../lib/ids';
 import { defaultRealms, type Realms } from './config';
 import { ChainError, type ChainClient, type RelayResult, type TxStatus } from './types';
+import type { PowSolution } from '../lib/pow';
 
 /** Gas recorded for each call in docs/e2e-gnodev.md (one gnodev run at 2709afd, Gno v1.8.1). */
 export const RECORDED_GAS: Record<string, number> = {
@@ -36,7 +37,18 @@ type Identity = {
   realmNonces: Map<string, bigint>;
 };
 
-type Post = { id: string; key: string; height: number; text: string };
+/** As pqboard keeps them: what pqid verified (nonce, epoch, key) and the deadline, so PostMessage can rebuild the bytes. */
+type Post = {
+  id: string;
+  key: string;
+  height: number;
+  text: string;
+  nonce: bigint;
+  epoch: bigint;
+  deadline: number;
+  pk: Uint8Array;
+};
+type Authorized = { key: string; nonce: bigint; epoch: bigint; pk: Uint8Array };
 type Attestation = { id: string; key: string; height: number; hash: string; note: string };
 type Council = { members: string[]; threshold: number };
 type Proposal = { council: number; text: string; approvals: Map<string, string>; passedAt: number };
@@ -107,6 +119,7 @@ export class MockChain implements ChainClient {
   private proposals: Proposal[] = [];
   private admin = '';
   private pendingAdmin = '';
+  private offers = 0; // pqadmin offer sequence numbers, never reused
   private message = '';
   private txs = new Map<string, TxStatus>();
 
@@ -143,13 +156,13 @@ export class MockChain implements ChainClient {
   async render(realm: string, path: string): Promise<string> {
     const r = this.realms;
     if (realm === r.pqboard) {
-      const rows = [...this.posts]
-        .reverse()
+      const rows = this.posts
         .map(
-          (p) =>
-            `| ${p.height} | [${shortId(p.id)}](/r/slhgno/pqid:${p.id}) | \`${p.key}\` | ${escapeCell(p.text)} |`,
-        );
-      return `# pqboard: posts signed with post-quantum keys\n\n${rows.length ? '| height | author | key ID | text |\n|---|---|---|---|\n' + rows.join('\n') : 'No posts here.'}\n`;
+          (p, n) =>
+            `| ${p.height} | [${shortId(p.id)}](/r/slhgno/pqid:${p.id}) | \`${p.key}\` | ${escapeCell(p.text)} | ${n} |`,
+        )
+        .reverse();
+      return `# pqboard: posts signed with post-quantum keys\n\n${rows.length ? '| height | author (abbreviated; the link has the full ID) | key ID | text | post |\n|---|---|---|---|---|\n' + rows.join('\n') : 'No posts here.'}\n`;
     }
     if (realm === r.pqid && path.startsWith(':')) {
       const id = path.slice(1);
@@ -166,10 +179,10 @@ export class MockChain implements ChainClient {
           (a) =>
             `| ${a.height} | [${shortId(a.id)}](/r/slhgno/pqnotary:id/${a.id}) | \`${a.key}\` | [${a.hash.slice(0, 16)}...](/r/slhgno/pqnotary:hash/${a.hash}) | ${escapeCell(a.note)} |`,
         );
-      return `# Document ${hash}\n\n${rows.length ? '| height | identity | key ID | document | note |\n|---|---|---|---|---|\n' + rows.join('\n') : 'No attestations here.'}\n`;
+      return `# Document ${hash}\n\n${rows.length ? '| height | identity (abbreviated; the link has the full ID) | key ID | document | note |\n|---|---|---|---|---|\n' + rows.join('\n') : 'No attestations here.'}\n`;
     }
     if (realm === r.pqconfig) {
-      return `# pqconfig\n\n| | |\n|---|---|\n| admin | \`${this.admin}\` |\n| pending admin | \`${this.pendingAdmin}\` |\n| message | ${escapeCell(this.message)} |\n`;
+      return `# pqconfig\n\n| | |\n|---|---|\n| admin (full ID) | \`${this.admin}\` |\n| pending admin (full ID) | \`${this.pendingAdmin}\` |\n| message | ${escapeCell(this.message)} |\n`;
     }
     return `# ${realm}\n\n(The preview renders only pqboard, pqid identity pages and pqconfig.)\n`;
   }
@@ -206,7 +219,33 @@ export class MockChain implements ChainClient {
       case `${r.pqid}.DigestAuthorize`:
         return q(this.digestAuthorize(str(args[0]), str(args[1]), int(args[2]), str(args[3])));
       case `${r.pqid}.RealmNonceOf`:
-        return `(${this.mustActive(str(args[0])).realmNonces.get(str(args[1])) ?? 0n} uint64)`;
+        return `(${this.ids.get(str(args[0]))?.realmNonces.get(str(args[1])) ?? 0n} uint64)`;
+      case `${r.pqid}.NonceOf`:
+        return `(${this.ids.get(str(args[0]))?.registryNonce ?? 0n} uint64)`;
+      case `${r.pqid}.KeyAt`: {
+        // The preview never rotates: epoch 0 is the only key.
+        const rec = this.ids.get(str(args[0]));
+        if (!rec || BigInt(int(args[1])) !== rec.epoch) return `${q('')}\n${q('')}\n(0 int64)`;
+        return `${q(rec.param)}\n${q(toB64(rec.pk))}\n(1 int64)`;
+      }
+      case `${r.pqboard}.PostCount`:
+        return `(${this.posts.length} int)`;
+      case `${r.pqboard}.PostMessage`: {
+        const p = this.posts[int(args[0])];
+        if (!p) throw new ChainError(`pqboard: no post ${int(args[0])}`);
+        return q(
+          this.msg(
+            'authorize',
+            r.pqboard,
+            p.id,
+            p.epoch,
+            sha256(p.pk),
+            p.nonce,
+            p.deadline,
+            utf8(`post|${p.text}`),
+          ),
+        );
+      }
       case `${r.pqboard}.DigestPost`:
         return q(this.digestAuthorize(r.pqboard, str(args[0]), int(args[2]), postPayload(str(args[1]))));
       case `${r.pqboard}.NextPostAt`: {
@@ -268,7 +307,7 @@ export class MockChain implements ChainClient {
             r.pqconfig,
             this.pendingAdmin,
             int(args[0]),
-            `admin-accept|config|${this.admin}`,
+            `admin-accept|config|${this.admin}|${this.offers}`,
           ),
         );
       case `${r.pqconfig}.Message`:
@@ -277,7 +316,9 @@ export class MockChain implements ChainClient {
     throw new ChainError(`preview does not implement ${key}`);
   }
 
-  async relay(realm: string, func: string, args: string[]): Promise<RelayResult> {
+  /** The preview has no relayer, so a proof of work is neither asked for nor checked. */
+  async relay(realm: string, func: string, args: string[], _pow?: PowSolution): Promise<RelayResult> {
+    void _pow;
     const r = this.realms;
     const key = `${realm}.${func}`;
     try {
@@ -319,8 +360,17 @@ export class MockChain implements ChainClient {
           const next = (this.lastPost.get(id) ?? -Infinity) + COOLDOWN;
           if (this.h < next)
             throw new ChainError(`pqboard: cooldown; ${id} may post again at height ${next}`);
-          const key = this.authorize(r.pqboard, id, int(dl), payload, sig);
-          this.posts.push({ id, key, height: this.h, text });
+          const a = this.authorize(r.pqboard, id, int(dl), payload, sig);
+          this.posts.push({
+            id,
+            key: a.key,
+            height: this.h,
+            text,
+            nonce: a.nonce,
+            epoch: a.epoch,
+            deadline: int(dl),
+            pk: a.pk,
+          });
           this.lastPost.set(id, this.h);
           break;
         }
@@ -336,7 +386,7 @@ export class MockChain implements ChainClient {
         }
         case `${r.pqnotary}.Attest`: {
           const [id, hash, note, dl, sig] = args;
-          const key = this.authorize(r.pqnotary, id, int(dl), attestPayload(hash, note), sig);
+          const { key } = this.authorize(r.pqnotary, id, int(dl), attestPayload(hash, note), sig);
           this.attestations.push({ id, key, height: this.h, hash, note });
           break;
         }
@@ -360,7 +410,7 @@ export class MockChain implements ChainClient {
           checkText('pqcouncil: text', text, 280);
           if (!cl.members.includes(id))
             throw new ChainError(`pqcouncil: "${id}" is not a member of council ${c}`);
-          const key = this.authorize(r.pqcouncil, id, int(dl), `propose|${c}|${text}`, sig);
+          const { key } = this.authorize(r.pqcouncil, id, int(dl), `propose|${c}|${text}`, sig);
           const pr: Proposal = { council: c, text, approvals: new Map([[id, key]]), passedAt: 0 };
           if (pr.approvals.size >= cl.threshold) pr.passedAt = this.h;
           this.proposals.push(pr);
@@ -375,7 +425,7 @@ export class MockChain implements ChainClient {
             throw new ChainError(`pqcouncil: "${id}" is not a member of council ${c}`);
           if (pr.passedAt) throw new ChainError('pqcouncil: proposal already passed');
           if (pr.approvals.has(id)) throw new ChainError(`pqcouncil: ${id} already approved`);
-          const key = this.authorize(r.pqcouncil, id, int(dl), `approve|${c}|${p}|${pr.text}`, sig);
+          const { key } = this.authorize(r.pqcouncil, id, int(dl), `approve|${c}|${p}|${pr.text}`, sig);
           pr.approvals.set(id, key);
           if (pr.approvals.size >= cl.threshold) pr.passedAt = this.h;
           break;
@@ -390,12 +440,19 @@ export class MockChain implements ChainClient {
           const [newId, dl, sig] = args;
           this.authorize(r.pqconfig, this.admin, int(dl), `admin-offer|config|${newId}`, sig);
           this.pendingAdmin = newId;
+          this.offers++;
           break;
         }
         case `${r.pqconfig}.AcceptAdmin`: {
           const [dl, sig] = args;
           if (!this.pendingAdmin) throw new ChainError('pqconfig: no pending offer');
-          this.authorize(r.pqconfig, this.pendingAdmin, int(dl), `admin-accept|config|${this.admin}`, sig);
+          this.authorize(
+            r.pqconfig,
+            this.pendingAdmin,
+            int(dl),
+            `admin-accept|config|${this.admin}|${this.offers}`,
+            sig,
+          );
           this.admin = this.pendingAdmin;
           this.pendingAdmin = '';
           break;
@@ -491,7 +548,13 @@ export class MockChain implements ChainClient {
     );
   }
 
-  private authorize(caller: string, id: string, deadline: number, payload: string, sigB64: string): string {
+  private authorize(
+    caller: string,
+    id: string,
+    deadline: number,
+    payload: string,
+    sigB64: string,
+  ): Authorized {
     const rec = this.mustActive(id);
     this.checkDeadline(deadline);
     const nonce = rec.realmNonces.get(caller) ?? 0n;
@@ -509,7 +572,7 @@ export class MockChain implements ChainClient {
     );
     this.verify(rec.pk, m, sigB64, `pqid: invalid signature for ${caller}`);
     rec.realmNonces.set(caller, nonce + 1n);
-    return keyId(rec.pk);
+    return { key: keyId(rec.pk), nonce, epoch: rec.epoch, pk: rec.pk };
   }
 
   private verify(pk: Uint8Array, m: Uint8Array, sigB64: string, err: string) {

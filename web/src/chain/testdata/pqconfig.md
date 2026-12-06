@@ -2,8 +2,8 @@
 
 An example of the `pqadmin` package: the admin is a pqid identity (role `config`).
 
-|               |                                                                     |
-| ------------- | ------------------------------------------------------------------- |
-| admin         | pq1f4efe5919e0dc3611d7debec2e385573a3e1088d65f7ba8fb9e5d30e5bcd2c77 |
-| pending admin | none                                                                |
-| message       | Set by the demo admin's post\-quantum key                           |
+|                         |                                                                     |
+| ----------------------- | ------------------------------------------------------------------- |
+| admin (full ID)         | pq107c2daecd16f6c3d93e70d659be20359c79aa724efb28956aa5c2c37f0230381 |
+| pending admin (full ID) | none                                                                |
+| message                 | Set by the demo admin's post\-quantum key                           |
