@@ -9,11 +9,12 @@ import (
 type fxKey struct {
 	param string
 	pk    string // base64
+	id    string // standalone ID, computed independently by the generator
 }
 
 type fxSig struct {
 	key string // name in fxKeys
-	msg string // base64 of the signed pqid/v1 message
+	msg string // base64 of the signed pqid/v2 message
 	sig string // base64 SLH-DSA signature
 }
 
@@ -28,6 +29,10 @@ const (
 	pqidPath = "gno.land/r/slhgno/pqid"
 	appX     = "gno.land/r/slhgno/appx" // the realm the authorize fixtures are signed for
 	appY     = "gno.land/r/slhgno/appy"
+
+	dl      = int64(1000) // deadline of most fixtures; tests run below it
+	expired = int64(50)   // deadline of the *_expired fixtures
+	height  = int64(100)  // block height the tests run at
 )
 
 func unb64(t *testing.T, s string) []byte {
@@ -66,4 +71,10 @@ func expectDigest(t *testing.T, got string, fixture string) {
 	if want := fx(t, fixture).msg; got != want {
 		t.Fatalf("digest for %s differs from the fixture message\n got: %s\nwant: %s", fixture, got, want)
 	}
+}
+
+// keyB64 returns the current public key of id, base64.
+func keyB64(id string) string {
+	_, pk := KeyOf(id)
+	return pk
 }

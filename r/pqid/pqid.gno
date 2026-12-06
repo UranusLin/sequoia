@@ -1,16 +1,21 @@
-// Package pqid binds a post-quantum SLH-DSA (FIPS 205) public key to a
-// Gno.land address and lets other realms ask whether that key authorised an
-// action.
+// Package pqid is a registry of post-quantum SLH-DSA (FIPS 205) identities
+// that other realms can ask "did this identity authorise this action?".
 //
-// The account key (secp256k1/ed25519) is used exactly once: to submit Bind
-// from the address itself. From then on only the post-quantum key can rotate
-// or revoke the binding or authorise anything, so breaking the account key
-// gives an attacker none of those powers.
+// An identity has a string ID and one current key. It is either
 //
-// Every signed message is domain-separated by chain ID, this realm's path,
-// the action, the calling realm (for Authorize), the address and a
-// per-address nonce; see encodeMessage. Failure always panics, so the
-// transaction reverts and the nonce is consumed only on success.
+//   - address-bound: the ID is a bech32 address, bound once by a direct call
+//     from that address (Bind). After that the account key has no power here.
+//   - standalone: the ID is derived from the first public key (Register), and
+//     anyone may submit the registration, so the holder needs no account.
+//
+// From then on only the current post-quantum key can rotate or revoke the
+// identity or authorise anything. Every signed message is domain-separated
+// by chain ID, this realm's path, the action, the calling realm, the ID, a
+// nonce and a deadline (block height); see encodeMessage. Nonces are kept per
+// (identity, calling realm), plus one counter for the registry's own actions,
+// so activity in one realm never invalidates a signature prepared for
+// another. Failure always panics, so the transaction reverts and nonces move
+// only on success.
 package pqid
 
 import (
@@ -21,13 +26,15 @@ import (
 	"gno.land/p/nt/avl/v0"
 )
 
-// record is the state kept for one address.
+// record is the state kept for one identity.
 type record struct {
+	kind      string
 	paramSet  string
 	pk        []byte
-	nonce     uint64 // next nonce a signature must carry
-	boundAt   int64  // block height of Bind
-	updatedAt int64  // block height of the last change
+	nonce     uint64    // registry counter: next nonce for rotate and revoke
+	realms    *avl.Tree // caller realm path -> uint64, next Authorize nonce
+	createdAt int64
+	updatedAt int64
 	uses      uint64 // successful Authorize calls
 	rotations int
 	revoked   bool // permanent tombstone
@@ -35,10 +42,10 @@ type record struct {
 
 var (
 	selfPath string    // this realm's package path, set in init
-	records  *avl.Tree // address -> *record
+	records  *avl.Tree // ID -> *record
 
-	nBound, nActive, nRotations, nRevocations int
-	nAuthorizations                           uint64
+	nAddress, nStandalone, nActive, nRotations, nRevocations int
+	nAuthorizations                                          uint64
 )
 
 func init(cur realm) {
@@ -46,13 +53,13 @@ func init(cur realm) {
 	records = avl.NewTree()
 }
 
-// Bind registers pk as the post-quantum key of the calling address. It must
-// be a direct user call (MsgCall), so the address is the transaction signer.
-// sig is a signature by the new key over the bind message for that address:
-// proof of possession, which also stops anyone binding a key whose holder did
-// not agree to this address. An address can be bound once; a revoked address
-// can never be bound again.
-func Bind(cur realm, paramSet string, pk []byte, sig []byte) {
+// Bind creates the address-bound identity of the calling address. It must be
+// a direct user call (MsgCall) signed by the account's master key, so the ID
+// is the transaction signer. sig is a signature by the new key over the bind
+// message for that address: proof of possession, which also stops anyone
+// binding a key whose holder did not agree to this address. An address can
+// be bound once; a revoked address can never be bound again.
+func Bind(cur realm, paramSet string, pk []byte, deadline int64, sig []byte) {
 	caller := cur.Previous()
 	if !caller.IsUserCall() {
 		panic("pqid: Bind must be a direct user call (maketx call)")
@@ -63,45 +70,76 @@ func Bind(cur realm, paramSet string, pk []byte, sig []byte) {
 		// account's own key.
 		panic("pqid: Bind must be signed by the account's master key, not a session key")
 	}
-	addr := caller.Address()
+	create(KindAddress, string(caller.Address()), ActionBind, paramSet, pk, deadline, sig)
+}
+
+// Register creates a standalone identity whose ID is derived from pk (see
+// StandaloneID) and returns the ID. sig is a signature by pk over the
+// register message: proof of possession. Anyone may submit it, for example a
+// relayer paying the gas for someone without an account. The ID stays the
+// same across rotations, and a revoked ID can never be registered again.
+func Register(cur realm, paramSet string, pk []byte, deadline int64, sig []byte) string {
 	checkKey(paramSet, pk)
-	if v, ok := records.Get(string(addr)).(*record); ok {
+	id := standaloneID(paramSet, pk)
+	create(KindStandalone, id, ActionRegister, paramSet, pk, deadline, sig)
+	return id
+}
+
+func create(kind, id, action, paramSet string, pk []byte, deadline int64, sig []byte) {
+	checkKey(paramSet, pk)
+	checkSigLen(paramSet, sig)
+	checkDeadline(deadline)
+	if v, ok := records.Get(id).(*record); ok {
 		if v.revoked {
-			panic("pqid: address " + string(addr) + " was revoked and cannot be bound again")
+			panic("pqid: " + id + " was revoked and cannot be created again")
 		}
-		panic("pqid: address " + string(addr) + " already has a key; use Rotate")
+		panic("pqid: " + id + " already has a key; use Rotate")
 	}
-	msg := encodeMessage(ActionBind, "", addr, 0, keyPayload(paramSet, pk))
+	msg := encodeMessage(action, "", id, 0, deadline, keyPayload(paramSet, pk))
 	if !verify(paramSet, pk, msg, sig) {
 		panic("pqid: invalid proof-of-possession signature")
 	}
 
 	h := runtime.ChainHeight()
-	records.Set(string(addr), &record{
+	records.Set(id, &record{
+		kind:      kind,
 		paramSet:  paramSet,
 		pk:        clone(pk),
-		boundAt:   h,
+		realms:    avl.NewTree(),
+		createdAt: h,
 		updatedAt: h,
 	})
-	nBound++
+	if kind == KindAddress {
+		nAddress++
+	} else {
+		nStandalone++
+	}
 	nActive++
-	logEvent(ActionBind, addr, "", 0, KeyID(pk))
-	chain.Emit("PQBind", "addr", string(addr), "key", KeyID(pk), "param", paramSet)
+	logEvent(action, id, "", 0, KeyID(pk))
+	chain.Emit("PQCreate", "id", id, "kind", kind, "key", KeyID(pk), "param", paramSet)
 }
 
-// Rotate replaces the key of addr with newPk. sig must be by the current
-// post-quantum key over the rotate message (current nonce, new parameter set
-// and key). Anyone may submit it; the account key is neither needed nor
-// sufficient.
-func Rotate(cur realm, addr address, newParamSet string, newPk []byte, sig []byte) {
-	rec := mustActive(addr)
+// Rotate replaces the key of identity id with newPk. It needs two
+// signatures over the same fields (registry counter, deadline, new parameter
+// set and key): sig by the current key (action "rotate"), and newSig by the
+// new key (action "rotate-new"), which proves the new key is held, so an
+// identity cannot be rotated to a key nobody controls by mistake. Anyone may
+// submit it; the account key is neither needed nor sufficient.
+func Rotate(cur realm, id string, newParamSet string, newPk []byte, deadline int64, sig []byte, newSig []byte) {
+	rec := mustActive(id)
 	checkKey(newParamSet, newPk)
 	if newParamSet == rec.paramSet && bytesEqual(newPk, rec.pk) {
 		panic("pqid: new key equals the current key")
 	}
-	msg := encodeMessage(ActionRotate, "", addr, rec.nonce, keyPayload(newParamSet, newPk))
-	if !verify(rec.paramSet, rec.pk, msg, sig) {
+	checkSigLen(rec.paramSet, sig)
+	checkSigLen(newParamSet, newSig)
+	checkDeadline(deadline)
+	payload := keyPayload(newParamSet, newPk)
+	if !verify(rec.paramSet, rec.pk, encodeMessage(ActionRotate, "", id, rec.nonce, deadline, payload), sig) {
 		panic("pqid: invalid signature by the current key")
+	}
+	if !verify(newParamSet, newPk, encodeMessage(ActionRotateNew, "", id, rec.nonce, deadline, payload), newSig) {
+		panic("pqid: invalid proof-of-possession signature by the new key")
 	}
 
 	used := rec.nonce
@@ -112,19 +150,20 @@ func Rotate(cur realm, addr address, newParamSet string, newPk []byte, sig []byt
 	rec.rotations++
 	rec.updatedAt = runtime.ChainHeight()
 	nRotations++
-	logEvent(ActionRotate, addr, "", used, KeyID(newPk))
-	chain.Emit("PQRotate", "addr", string(addr), "old_key", old, "new_key", KeyID(newPk),
+	logEvent(ActionRotate, id, "", used, KeyID(newPk))
+	chain.Emit("PQRotate", "id", id, "old_key", old, "new_key", KeyID(newPk),
 		"nonce", strconv.FormatUint(used, 10))
 }
 
-// Revoke permanently disables the post-quantum authority of addr. sig must
-// be by the current post-quantum key over the revoke message. The address
-// stays a tombstone: Bind refuses it, so an attacker who later breaks the
-// account key cannot bind a key of their own.
-func Revoke(cur realm, addr address, sig []byte) {
-	rec := mustActive(addr)
-	msg := encodeMessage(ActionRevoke, "", addr, rec.nonce, nil)
-	if !verify(rec.paramSet, rec.pk, msg, sig) {
+// Revoke permanently disables identity id. sig must be by the current key
+// over the revoke message. The ID stays a tombstone: it can never be bound,
+// registered or used again, so an attacker who later breaks an account key
+// cannot bind a key of their own to that address.
+func Revoke(cur realm, id string, deadline int64, sig []byte) {
+	rec := mustActive(id)
+	checkSigLen(rec.paramSet, sig)
+	checkDeadline(deadline)
+	if !verify(rec.paramSet, rec.pk, encodeMessage(ActionRevoke, "", id, rec.nonce, deadline, nil), sig) {
 		panic("pqid: invalid signature by the current key")
 	}
 
@@ -134,19 +173,21 @@ func Revoke(cur realm, addr address, sig []byte) {
 	rec.updatedAt = runtime.ChainHeight()
 	nActive--
 	nRevocations++
-	logEvent(ActionRevoke, addr, "", used, KeyID(rec.pk))
-	chain.Emit("PQRevoke", "addr", string(addr), "key", KeyID(rec.pk), "nonce", strconv.FormatUint(used, 10))
+	logEvent(ActionRevoke, id, "", used, KeyID(rec.pk))
+	chain.Emit("PQRevoke", "id", id, "key", KeyID(rec.pk), "nonce", strconv.FormatUint(used, 10))
 }
 
 // Authorize is the primitive for other realms. It checks that the current
-// post-quantum key of addr signed payload for the calling realm at the
-// current nonce, then increments the nonce. The calling realm's package path
-// (cur.Previous().PkgPath()) is part of the signed message, so a signature
-// made for one realm is useless in any other. Only realms may call it.
+// key of identity id signed payload for the calling realm, at that realm's
+// next nonce for id, with a deadline not yet passed, and then increments that
+// nonce. The calling realm's package path (cur.Previous().PkgPath()) is part
+// of the signed message and selects the nonce, so a signature made for one
+// realm is useless in any other and activity in one realm does not move
+// another realm's nonce. Only non-ephemeral realms may call it.
 //
 // It returns the nonce that was consumed and the ID of the key that signed.
 // On any failure it panics, which aborts the caller's transaction.
-func Authorize(cur realm, addr address, payload string, sig []byte) (uint64, string) {
+func Authorize(cur realm, id string, deadline int64, payload string, sig []byte) (uint64, string) {
 	caller := cur.Previous()
 	if !caller.IsCode() || caller.IsEphemeral() {
 		panic("pqid: Authorize must be called by a realm")
@@ -155,34 +196,36 @@ func Authorize(cur realm, addr address, payload string, sig []byte) (uint64, str
 	if len(payload) > MaxPayload {
 		panic("pqid: payload longer than " + strconv.Itoa(MaxPayload) + " bytes")
 	}
-	rec := mustActive(addr)
-	msg := encodeMessage(ActionAuthorize, callerPath, addr, rec.nonce, []byte(payload))
+	rec := mustActive(id)
+	checkSigLen(rec.paramSet, sig)
+	checkDeadline(deadline)
+	nonce := realmNonce(rec, callerPath)
+	msg := encodeMessage(ActionAuthorize, callerPath, id, nonce, deadline, []byte(payload))
 	if !verify(rec.paramSet, rec.pk, msg, sig) {
 		panic("pqid: invalid signature for " + callerPath)
 	}
 
-	used := rec.nonce
-	rec.nonce++
+	rec.realms.Set(callerPath, nonce+1)
 	rec.uses++
 	rec.updatedAt = runtime.ChainHeight()
 	nAuthorizations++
 	key := KeyID(rec.pk)
-	logEvent(ActionAuthorize, addr, callerPath, used, key)
-	chain.Emit("PQAuthorize", "addr", string(addr), "realm", callerPath, "key", key,
-		"nonce", strconv.FormatUint(used, 10))
-	return used, key
+	logEvent(ActionAuthorize, id, callerPath, nonce, key)
+	chain.Emit("PQAuthorize", "id", id, "realm", callerPath, "key", key,
+		"nonce", strconv.FormatUint(nonce, 10))
+	return nonce, key
 }
 
 // Read-only helpers. They are plain functions, callable from other realms
-// and with `gnokey query vm/qeval`.
+// and with `gnokey query vm/qeval`. They do not panic on a malformed ID.
 
 // RealmPath returns this realm's package path, the registry path in every
 // signed message.
 func RealmPath() string { return selfPath }
 
 // Status returns "none", "active" or "revoked".
-func Status(addr address) string {
-	rec, ok := records.Get(string(addr)).(*record)
+func Status(id string) string {
+	rec, ok := records.Get(id).(*record)
 	switch {
 	case !ok:
 		return "none"
@@ -192,81 +235,142 @@ func Status(addr address) string {
 	return "active"
 }
 
-// IsActive reports whether addr has a usable post-quantum key.
-func IsActive(addr address) bool { return Status(addr) == "active" }
+// IsActive reports whether id has a usable post-quantum key.
+func IsActive(id string) bool { return Status(id) == "active" }
 
-// KeyOf returns the parameter set and base64 public key of addr, or two
-// empty strings if it has none. A revoked address still reports its last key.
-func KeyOf(addr address) (string, string) {
-	rec, ok := records.Get(string(addr)).(*record)
+// KindOf returns "address", "standalone", or "" if id does not exist.
+func KindOf(id string) string {
+	if rec, ok := records.Get(id).(*record); ok {
+		return rec.kind
+	}
+	return ""
+}
+
+// KeyOf returns the parameter set and base64 public key of id, or two empty
+// strings if it does not exist. A revoked identity still reports its last
+// key.
+func KeyOf(id string) (string, string) {
+	rec, ok := records.Get(id).(*record)
 	if !ok {
 		return "", ""
 	}
 	return rec.paramSet, encodeB64(rec.pk)
 }
 
-// NonceOf returns the nonce the next signature for addr must carry.
-func NonceOf(addr address) uint64 {
-	rec, ok := records.Get(string(addr)).(*record)
-	if !ok {
-		return 0
+// NonceOf returns the registry counter of id: the nonce the next Rotate or
+// Revoke signature must carry.
+func NonceOf(id string) uint64 {
+	if rec, ok := records.Get(id).(*record); ok {
+		return rec.nonce
 	}
-	return rec.nonce
+	return 0
+}
+
+// RealmNonceOf returns the nonce the next Authorize signature of id for the
+// realm at callerRealm must carry.
+func RealmNonceOf(id string, callerRealm string) uint64 {
+	if rec, ok := records.Get(id).(*record); ok {
+		return realmNonce(rec, callerRealm)
+	}
+	return 0
+}
+
+// StandaloneID returns the ID that Register would give to this key.
+func StandaloneID(paramSet string, pkB64 string) string {
+	pk := decodeB64("public key", pkB64)
+	checkKey(paramSet, pk)
+	return standaloneID(paramSet, pk)
 }
 
 // The Digest helpers return, base64-encoded, the exact message a client must
-// sign (with context string Context) for the next call. They use the current
-// chain ID and nonce, so the client never rebuilds the format itself.
+// sign (with context string Context). They use the current chain ID and
+// nonce, and refuse a deadline that has already passed, so the client never
+// rebuilds the format itself.
 
-// DigestBind returns the message to sign with the new key for Bind by addr.
-func DigestBind(addr address, paramSet string, pkB64 string) string {
-	checkAddress(addr)
+// DigestBind returns the message the new key signs for Bind by addr.
+func DigestBind(addr address, paramSet string, pkB64 string, deadline int64) string {
+	id := string(addr)
+	if kindOf(id) != KindAddress {
+		panic("pqid: Bind needs an address")
+	}
+	return digestCreate(ActionBind, id, paramSet, decodeB64("public key", pkB64), deadline)
+}
+
+// DigestRegister returns the message the new key signs for Register.
+func DigestRegister(paramSet string, pkB64 string, deadline int64) string {
 	pk := decodeB64("public key", pkB64)
 	checkKey(paramSet, pk)
-	if records.Has(string(addr)) {
-		panic("pqid: address " + string(addr) + " is already bound or revoked")
-	}
-	return encodeB64(encodeMessage(ActionBind, "", addr, 0, keyPayload(paramSet, pk)))
+	return digestCreate(ActionRegister, standaloneID(paramSet, pk), paramSet, pk, deadline)
 }
 
-// DigestRotate returns the message to sign with the current key of addr to
-// rotate to (newParamSet, newPk).
-func DigestRotate(addr address, newParamSet string, newPkB64 string) string {
+func digestCreate(action, id, paramSet string, pk []byte, deadline int64) string {
+	checkKey(paramSet, pk)
+	checkDeadline(deadline)
+	if records.Has(id) {
+		panic("pqid: " + id + " already exists or was revoked")
+	}
+	return encodeB64(encodeMessage(action, "", id, 0, deadline, keyPayload(paramSet, pk)))
+}
+
+// DigestRotate returns the message the CURRENT key of id signs to rotate to
+// (newParamSet, newPk).
+func DigestRotate(id string, newParamSet string, newPkB64 string, deadline int64) string {
+	return digestRotate(ActionRotate, id, newParamSet, newPkB64, deadline)
+}
+
+// DigestRotateNew returns the message the NEW key signs for the same
+// rotation (its proof of possession).
+func DigestRotateNew(id string, newParamSet string, newPkB64 string, deadline int64) string {
+	return digestRotate(ActionRotateNew, id, newParamSet, newPkB64, deadline)
+}
+
+func digestRotate(action, id, newParamSet, newPkB64 string, deadline int64) string {
 	pk := decodeB64("public key", newPkB64)
 	checkKey(newParamSet, pk)
-	rec := mustActive(addr)
-	return encodeB64(encodeMessage(ActionRotate, "", addr, rec.nonce, keyPayload(newParamSet, pk)))
+	rec := mustActive(id)
+	checkDeadline(deadline)
+	return encodeB64(encodeMessage(action, "", id, rec.nonce, deadline, keyPayload(newParamSet, pk)))
 }
 
-// DigestRevoke returns the message to sign with the current key of addr to
-// revoke it.
-func DigestRevoke(addr address) string {
-	rec := mustActive(addr)
-	return encodeB64(encodeMessage(ActionRevoke, "", addr, rec.nonce, nil))
+// DigestRevoke returns the message the current key of id signs to revoke it.
+func DigestRevoke(id string, deadline int64) string {
+	rec := mustActive(id)
+	checkDeadline(deadline)
+	return encodeB64(encodeMessage(ActionRevoke, "", id, rec.nonce, deadline, nil))
 }
 
-// DigestAuthorize returns the message to sign so that the realm at
-// callerRealm can call Authorize(addr, payload, sig). Realms built on pqid
-// normally wrap it so clients do not assemble payloads either.
-func DigestAuthorize(callerRealm string, addr address, payload string) string {
+// DigestAuthorize returns the message the current key of id signs so that
+// the realm at callerRealm can call Authorize(id, deadline, payload, sig).
+// Realms built on pqid normally wrap it so clients do not assemble payloads
+// either.
+func DigestAuthorize(callerRealm string, id string, deadline int64, payload string) string {
 	if callerRealm == "" {
 		panic("pqid: caller realm path is required")
 	}
 	if len(payload) > MaxPayload {
 		panic("pqid: payload longer than " + strconv.Itoa(MaxPayload) + " bytes")
 	}
-	rec := mustActive(addr)
-	return encodeB64(encodeMessage(ActionAuthorize, callerRealm, addr, rec.nonce, []byte(payload)))
+	rec := mustActive(id)
+	checkDeadline(deadline)
+	nonce := realmNonce(rec, callerRealm)
+	return encodeB64(encodeMessage(ActionAuthorize, callerRealm, id, nonce, deadline, []byte(payload)))
 }
 
-func mustActive(addr address) *record {
-	checkAddress(addr)
-	rec, ok := records.Get(string(addr)).(*record)
+func realmNonce(rec *record, callerRealm string) uint64 {
+	if v, ok := rec.realms.Get(callerRealm).(uint64); ok {
+		return v
+	}
+	return 0
+}
+
+func mustActive(id string) *record {
+	kindOf(id)
+	rec, ok := records.Get(id).(*record)
 	if !ok {
-		panic("pqid: no post-quantum key bound to " + string(addr))
+		panic("pqid: no identity " + id)
 	}
 	if rec.revoked {
-		panic("pqid: the post-quantum key of " + string(addr) + " was revoked")
+		panic("pqid: identity " + id + " was revoked")
 	}
 	return rec
 }

@@ -1,11 +1,15 @@
-// Package pqvault holds ugnot per owner address and releases it only with a
+// Package pqvault holds ugnot per pqid identity and releases it only with a
 // post-quantum signature checked by gno.land/r/slhgno/pqid.
 //
-// Deposits are credited to the depositing address. A withdrawal names the
-// owner, the recipient and the amount; anyone may submit it, but it goes
-// through only if pqid.Authorize accepts a signature by the owner's current
-// SLH-DSA key over exactly that recipient and amount. The owner's account
-// key alone cannot move the funds.
+// Anyone may deposit to any active identity, address-bound or standalone. A
+// withdrawal names the identity, the recipient, the amount and a deadline;
+// anyone may submit it, but it goes through only if pqid.Authorize accepts a
+// signature by the identity's current SLH-DSA key over exactly that
+// recipient and amount. An account key alone cannot move the funds.
+//
+// Revoking an identity, or losing its key, strands its balance here for good.
+// Coins sent to the realm address other than through Deposit are not
+// credited to anyone.
 package pqvault
 
 import (
@@ -25,7 +29,8 @@ const maxInt64 = int64(^uint64(0) >> 1)
 
 var (
 	selfPath string
-	balances *avl.Tree // owner address -> int64 (ugnot)
+	selfAddr address
+	balances *avl.Tree // pqid identity ID -> int64 (ugnot)
 
 	totalHeld, totalDeposited, totalWithdrawn int64
 	nDeposits, nWithdrawals                   int
@@ -33,87 +38,92 @@ var (
 
 func init(cur realm) {
 	selfPath = cur.PkgPath()
+	selfAddr = cur.Address()
 	balances = avl.NewTree()
 }
 
-// Deposit credits the ugnot sent with this call to the caller's balance. It
-// must be a direct user call (maketx call -send), and the caller must already
-// have an active key in pqid, otherwise the coins could never be withdrawn.
-func Deposit(cur realm) {
+// Deposit credits the ugnot sent with this call to identity id, which must
+// be active in pqid (otherwise the coins could never be withdrawn). Anyone
+// may fund any identity. It must be a direct user call (maketx call -send):
+// the coins of a transaction go to the realm it calls first, so through an
+// intermediate realm they would not arrive here.
+func Deposit(cur realm, id string) {
 	caller := cur.Previous()
 	if !caller.IsUserCall() {
 		panic("pqvault: Deposit must be a direct user call (maketx call -send)")
 	}
-	owner := caller.Address()
-	if !pqid.IsActive(owner) {
-		panic("pqvault: " + string(owner) + " has no active post-quantum key in pqid; Bind one first")
+	if !pqid.IsActive(id) {
+		panic("pqvault: " + quote(id) + " is not an active pqid identity")
 	}
 	sent := unsafe.OriginSend()
 	if len(sent) != 1 || sent[0].Denom != denom || sent[0].Amount <= 0 {
 		panic("pqvault: send a positive amount of " + denom + " and nothing else")
 	}
 	amount := sent[0].Amount
-	bal := balanceOf(owner)
+	bal := balanceOf(id)
 	if bal > maxInt64-amount || totalHeld > maxInt64-amount || totalDeposited > maxInt64-amount {
 		panic("pqvault: balance overflow")
 	}
-	balances.Set(string(owner), bal+amount)
+	balances.Set(id, bal+amount)
 	totalHeld += amount
 	totalDeposited += amount
 	nDeposits++
-	logEntry("deposit", owner, owner, amount, "", 0)
-	chain.Emit("PQDeposit", "owner", string(owner), "amount", strconv.FormatInt(amount, 10)+denom)
+	logEntry("deposit", id, caller.Address(), amount, "", 0)
+	chain.Emit("PQDeposit", "id", id, "from", string(caller.Address()), "amount", strconv.FormatInt(amount, 10)+denom)
 }
 
-// Withdraw sends amount ugnot from owner's balance to the address to. sig is
-// a signature by owner's current post-quantum key over the message returned
-// by DigestWithdraw(owner, to, amount). Anyone may submit it.
-func Withdraw(cur realm, owner address, to address, amount int64, sig []byte) {
-	payload := withdrawPayload(owner, to, amount)
-	bal := balanceOf(owner)
+// Withdraw sends amount ugnot from the balance of identity id to the address
+// to. sig is a signature by the identity's current post-quantum key over the
+// message returned by DigestWithdraw(id, to, amount, deadline). Anyone may
+// submit it.
+func Withdraw(cur realm, id string, to address, amount int64, deadline int64, sig []byte) {
+	payload := withdrawPayload(to, amount)
+	bal := balanceOf(id)
 	if amount > bal {
-		panic("pqvault: amount exceeds the balance of " + string(owner) + " (" + strconv.FormatInt(bal, 10) + denom + ")")
+		panic("pqvault: amount exceeds the balance of " + quote(id) + " (" + strconv.FormatInt(bal, 10) + denom + ")")
 	}
 
-	// Panics, and so aborts the whole transaction, unless the owner's
-	// post-quantum key signed this payload for this realm at the current
-	// nonce. On success the nonce is consumed.
-	nonce, key := pqid.Authorize(cross(cur), owner, payload, sig)
+	// Panics, and so aborts the whole transaction, unless the identity's
+	// key signed this payload for this realm at its current nonce here.
+	nonce, key := pqid.Authorize(cross(cur), id, deadline, payload, sig)
 
 	// Update state before moving coins.
 	if bal == amount {
-		balances.Remove(string(owner))
+		balances.Remove(id)
 	} else {
-		balances.Set(string(owner), bal-amount)
+		balances.Set(id, bal-amount)
 	}
 	totalHeld -= amount
 	totalWithdrawn += amount
 	nWithdrawals++
-	logEntry("withdraw", owner, to, amount, key, nonce)
-	chain.Emit("PQWithdraw", "owner", string(owner), "to", string(to),
+	logEntry("withdraw", id, to, amount, key, nonce)
+	chain.Emit("PQWithdraw", "id", id, "to", string(to),
 		"amount", strconv.FormatInt(amount, 10)+denom, "key", key, "nonce", strconv.FormatUint(nonce, 10))
 
 	b := banker.NewBanker(banker.BankerTypeRealmSend, cur)
 	b.SendCoins(cur.Address(), to, chain.Coins{chain.NewCoin(denom, amount)})
 }
 
-// DigestWithdraw returns, base64-encoded, the message the owner's
-// post-quantum key must sign (context "pqid/v1") for
-// Withdraw(owner, to, amount). It uses the owner's current pqid nonce.
-func DigestWithdraw(owner address, to address, amount int64) string {
-	return pqid.DigestAuthorize(selfPath, owner, withdrawPayload(owner, to, amount))
+// DigestWithdraw returns, base64-encoded, the message the identity's key
+// must sign (context pqid.Context) for Withdraw(id, to, amount, deadline).
+func DigestWithdraw(id string, to address, amount int64, deadline int64) string {
+	return pqid.DigestAuthorize(selfPath, id, deadline, withdrawPayload(to, amount))
 }
 
-// BalanceOf returns the ugnot held for owner.
-func BalanceOf(owner address) int64 { return balanceOf(owner) }
+// BalanceOf returns the ugnot held for identity id.
+func BalanceOf(id string) int64 { return balanceOf(id) }
 
 // withdrawPayload validates the arguments and returns the payload that is
 // signed: "withdraw|<to>|<amount>ugnot". to is a canonical bech32 address and
 // amount a decimal integer, neither of which can contain "|", and pqid
-// length-prefixes the whole payload, so the encoding is unambiguous.
-func withdrawPayload(owner, to address, amount int64) string {
-	checkAddress("owner", owner)
+// length-prefixes the whole payload, so the encoding is unambiguous. The
+// identity is not repeated: pqid signs it in its own field.
+func withdrawPayload(to address, amount int64) string {
 	checkAddress("recipient", to)
+	if to == selfAddr {
+		// The coins would stay here while the books say they left.
+		panic("pqvault: cannot withdraw to the vault's own address")
+	}
 	if amount <= 0 {
 		panic("pqvault: amount must be positive")
 	}
@@ -132,8 +142,8 @@ func checkAddress(what string, addr address) {
 	}
 }
 
-func balanceOf(owner address) int64 {
-	v, ok := balances.Get(string(owner)).(int64)
+func balanceOf(id string) int64 {
+	v, ok := balances.Get(id).(int64)
 	if !ok {
 		return 0
 	}
@@ -144,8 +154,8 @@ func balanceOf(owner address) int64 {
 type entry struct {
 	height int64
 	kind   string
-	owner  address
-	to     address
+	id     string  // identity whose balance changed
+	other  address // depositor or recipient
 	amount int64
 	key    string // pqid key ID that authorised a withdrawal
 	nonce  uint64
@@ -155,11 +165,18 @@ const maxHistory = 30
 
 var history []entry // oldest first
 
-func logEntry(kind string, owner, to address, amount int64, key string, nonce uint64) {
-	e := entry{height: runtime.ChainHeight(), kind: kind, owner: owner, to: to, amount: amount, key: key, nonce: nonce}
+func logEntry(kind, id string, other address, amount int64, key string, nonce uint64) {
+	e := entry{height: runtime.ChainHeight(), kind: kind, id: id, other: other, amount: amount, key: key, nonce: nonce}
 	if len(history) >= maxHistory {
 		history = append(history[1:], e)
 		return
 	}
 	history = append(history, e)
+}
+
+func quote(s string) string {
+	if len(s) > 64 {
+		s = s[:64] + "..."
+	}
+	return strconv.Quote(s)
 }

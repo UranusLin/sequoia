@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"go/format"
@@ -33,7 +34,7 @@ import (
 )
 
 const (
-	context   = "pqid/v1"
+	context   = "pqid/v2"
 	param128  = "SLH-DSA-SHA2-128s"
 	param128f = "SLH-DSA-SHA2-128f"
 )
@@ -98,16 +99,18 @@ func lp(b *bytes.Buffer, x []byte) {
 	b.Write(x)
 }
 
-// message is the pqid/v1 message (see r/pqid/message.gno).
-func message(chainID, pqidPath, action, caller, addr string, nonce uint64, payload []byte) []byte {
+// message is the pqid/v2 message (see r/pqid/message.gno).
+func message(chainID, pqidPath, action, caller, id string, nonce uint64, deadline int64, payload []byte) []byte {
 	var b bytes.Buffer
 	lp(&b, []byte(chainID))
 	lp(&b, []byte(pqidPath))
 	lp(&b, []byte(action))
 	lp(&b, []byte(caller))
-	lp(&b, []byte(addr))
+	lp(&b, []byte(id))
 	var n [8]byte
 	binary.BigEndian.PutUint64(n[:], nonce)
+	b.Write(n[:])
+	binary.BigEndian.PutUint64(n[:], uint64(deadline))
 	b.Write(n[:])
 	lp(&b, payload)
 	return b.Bytes()
@@ -118,6 +121,15 @@ func keyPayload(k *key) []byte {
 	lp(&b, []byte(k.param))
 	b.Write(k.pk)
 	return b.Bytes()
+}
+
+// standaloneID is "pq1" + hex(SHA-256(lp("sequoia/id") || lp(param) || pk)[:20]).
+func standaloneID(k *key) string {
+	var b bytes.Buffer
+	lp(&b, []byte("sequoia/id"))
+	b.Write(keyPayload(k))
+	h := sha256.Sum256(b.Bytes())
+	return "pq1" + hex.EncodeToString(h[:20])
 }
 
 type fixture struct {
@@ -134,6 +146,9 @@ type gen struct {
 }
 
 func (g *gen) sign(name, keyName string, msg []byte) {
+	if _, dup := g.out[name]; dup {
+		log.Fatalf("duplicate fixture %s", name)
+	}
 	k := g.keys[keyName]
 	sig, err := slhdsa.SignDeterministic(&k.priv, slhdsa.NewMessage(msg), []byte(context))
 	if err != nil {
@@ -145,23 +160,52 @@ func (g *gen) sign(name, keyName string, msg []byte) {
 	g.out[name] = fixture{key: keyName, msg: msg, sig: sig}
 }
 
-// bind, rotate, revoke and authorize sign the standard message on g's chain
-// and pqid path.
-func (g *gen) bind(name, signer, addr string) {
-	g.sign(name, signer, message(g.chainID, g.pqidPath, "bind", "", addrs[addr], 0, keyPayload(g.keys[signer])))
+// id resolves a test identity: a name in addrs, "sa:<key>" for the
+// standalone ID of a key, or a literal ID.
+func (g *gen) id(s string) string {
+	if a, ok := addrs[s]; ok {
+		return a
+	}
+	if len(s) > 3 && s[:3] == "sa:" {
+		return standaloneID(g.keys[s[3:]])
+	}
+	return s
 }
 
-func (g *gen) rotate(name, signer, addr string, nonce uint64, newKey string) {
-	g.sign(name, signer, message(g.chainID, g.pqidPath, "rotate", "", addrs[addr], nonce, keyPayload(g.keys[newKey])))
+func (g *gen) msg(action, caller, id string, nonce uint64, deadline int64, payload []byte) []byte {
+	return message(g.chainID, g.pqidPath, action, caller, g.id(id), nonce, deadline, payload)
 }
 
-func (g *gen) revoke(name, signer, addr string, nonce uint64) {
-	g.sign(name, signer, message(g.chainID, g.pqidPath, "revoke", "", addrs[addr], nonce, nil))
+// bind and register sign the creation message with the new key.
+func (g *gen) bind(name, signer, addr string, deadline int64) {
+	g.sign(name, signer, g.msg("bind", "", addr, 0, deadline, keyPayload(g.keys[signer])))
 }
 
-func (g *gen) authorize(name, signer, caller, addr string, nonce uint64, payload string) {
-	g.sign(name, signer, message(g.chainID, g.pqidPath, "authorize", caller, addrs[addr], nonce, []byte(payload)))
+func (g *gen) register(name, signer string, deadline int64) {
+	g.sign(name, signer, g.msg("register", "", "sa:"+signer, 0, deadline, keyPayload(g.keys[signer])))
 }
+
+// rotate writes <name> (current key, "rotate") and <name>_new (new key,
+// "rotate-new").
+func (g *gen) rotate(name, signer, id string, nonce uint64, deadline int64, newKey string) {
+	p := keyPayload(g.keys[newKey])
+	g.sign(name, signer, g.msg("rotate", "", id, nonce, deadline, p))
+	g.sign(name+"_new", newKey, g.msg("rotate-new", "", id, nonce, deadline, p))
+}
+
+func (g *gen) revoke(name, signer, id string, nonce uint64, deadline int64) {
+	g.sign(name, signer, g.msg("revoke", "", id, nonce, deadline, nil))
+}
+
+func (g *gen) authorize(name, signer, caller, id string, nonce uint64, deadline int64, payload string) {
+	g.sign(name, signer, g.msg("authorize", caller, id, nonce, deadline, []byte(payload)))
+}
+
+// Deadlines of the fixtures. Tests set the block height explicitly.
+const (
+	dl      = 1000 // tests run below this height
+	expired = 50   // tests show it accepted at height 50 and refused at 51
+)
 
 func main() {
 	root := flag.String("root", "../..", "repository root")
@@ -173,40 +217,59 @@ func main() {
 		"k1": newKey("k1", param128),
 		"k2": newKey("k2", param128),
 		"k3": newKey("k3", param128),
+		"k4": newKey("k4", param128),
+		"k5": newKey("k5", param128),
 		"kf": newKey("kf", param128f),
 	}
-	pqidPath := "gno.land/r/" + *ns + "/pqid"
-	appX := "gno.land/r/" + *ns + "/appx"
-	vault := "gno.land/r/" + *ns + "/pqvault"
+	r := func(name string) string { return "gno.land/r/" + *ns + "/" + name }
+	pqidPath := r("pqid")
+	appX, appY := r("appx"), r("appy")
+	newGen := func() *gen { return &gen{chainID: *chainID, pqidPath: pqidPath, keys: keys, out: map[string]fixture{}} }
 
 	// r/pqid fixtures.
-	g := &gen{chainID: *chainID, pqidPath: pqidPath, keys: keys, out: map[string]fixture{}}
-	g.bind("alice_bind", "k1", "alice")
-	g.sign("alice_bind_wrong_chain", "k1", message("other-chain", pqidPath, "bind", "", addrs["alice"], 0, keyPayload(keys["k1"])))
-	g.sign("alice_bind_wrong_realm", "k1", message(*chainID, "gno.land/r/other/pqid", "bind", "", addrs["alice"], 0, keyPayload(keys["k1"])))
-	g.authorize("alice_auth_0", "k1", appX, "alice", 0, "hello")
-	g.rotate("alice_rotate_1", "k1", "alice", 1, "k3")
-	g.authorize("alice_auth_2_k1", "k1", appX, "alice", 2, "hello")
-	g.authorize("alice_auth_2_k3", "k3", appX, "alice", 2, "hello")
-	g.revoke("alice_revoke_3_k1", "k1", "alice", 3)
-	g.revoke("alice_revoke_3", "k3", "alice", 3)
-	g.bind("alice_rebind_k2", "k2", "alice")
-	g.bind("bob_bind", "k2", "bob")
-	g.bind("carol_bind", "k2", "carol")
-	g.authorize("bob_auth_0", "k2", appX, "bob", 0, "hello")
-	g.bind("dave_bind", "kf", "dave")
-	g.authorize("dave_auth_0", "kf", appX, "dave", 0, "hello")
+	g := newGen()
+	g.bind("alice_bind", "k1", "alice", dl)
+	g.bind("alice_bind_expired", "k1", "alice", expired)
+	g.sign("alice_bind_wrong_chain", "k1", message("other-chain", pqidPath, "bind", "", addrs["alice"], 0, dl, keyPayload(keys["k1"])))
+	g.sign("alice_bind_wrong_realm", "k1", message(*chainID, "gno.land/r/other/pqid", "bind", "", addrs["alice"], 0, dl, keyPayload(keys["k1"])))
+	g.authorize("alice_x0", "k1", appX, "alice", 0, dl, "hello")
+	g.authorize("alice_y0", "k1", appY, "alice", 0, dl, "hello")
+	g.authorize("alice_x1_expired", "k1", appX, "alice", 1, expired, "hello")
+	g.rotate("alice_rotate", "k1", "alice", 0, dl, "k3")
+	g.rotate("alice_rotate_bob", "k1", "bob", 0, dl, "k3") // the same rotation signed for another ID
+	g.authorize("alice_x2_k1", "k1", appX, "alice", 2, dl, "hello")
+	g.authorize("alice_x2_k3", "k3", appX, "alice", 2, dl, "hello")
+	g.revoke("alice_revoke_k1", "k1", "alice", 1, dl)
+	g.revoke("alice_revoke", "k3", "alice", 1, dl)
+	g.bind("alice_rebind_k2", "k2", "alice", dl)
+	g.bind("bob_bind", "k2", "bob", dl)
+	g.bind("carol_bind", "k2", "carol", dl)
+	g.authorize("bob_x0", "k2", appX, "bob", 0, dl, "hello")
+	g.bind("dave_bind", "kf", "dave", dl)
+	g.authorize("dave_x0", "kf", appX, "dave", 0, dl, "hello")
+	// Standalone identity of k4.
+	g.register("k4_register", "k4", dl)
+	g.register("k4_register_expired", "k4", expired)
+	g.sign("k4_register_as_bind", "k4", g.msg("bind", "", "sa:k4", 0, dl, keyPayload(keys["k4"])))
+	g.authorize("k4_x0", "k4", appX, "sa:k4", 0, dl, "hello")
+	g.rotate("k4_rotate", "k4", "sa:k4", 0, dl, "k5")
+	g.authorize("k4_x1_k4", "k4", appX, "sa:k4", 1, dl, "hello")
+	g.authorize("k4_x1_k5", "k5", appX, "sa:k4", 1, dl, "hello")
+	g.revoke("k4_revoke", "k5", "sa:k4", 1, dl)
 	write(filepath.Join(*root, "r/pqid/fixtures_test.gno"), "pqid", *chainID, keys, g.out)
 
 	// r/pqvault fixtures: Authorize is called by the vault realm.
-	v := &gen{chainID: *chainID, pqidPath: pqidPath, keys: keys, out: map[string]fixture{}}
+	vault := r("pqvault")
+	v := newGen()
 	rcpt := addrs["recipient"]
-	v.bind("erin_bind", "k1", "erin")
-	v.bind("frank_bind", "k3", "frank")
-	v.authorize("erin_withdraw_0", "k1", vault, "erin", 0, "withdraw|"+rcpt+"|300ugnot")
-	v.rotate("erin_rotate_1", "k1", "erin", 1, "k2")
-	v.authorize("erin_withdraw_2_k1", "k1", vault, "erin", 2, "withdraw|"+rcpt+"|100ugnot")
-	v.authorize("erin_withdraw_2_k2", "k2", vault, "erin", 2, "withdraw|"+rcpt+"|100ugnot")
+	v.bind("erin_bind", "k1", "erin", dl)
+	v.bind("frank_bind", "k3", "frank", dl)
+	v.register("k4_register", "k4", dl)
+	v.authorize("erin_w0", "k1", vault, "erin", 0, dl, "withdraw|"+rcpt+"|300ugnot")
+	v.rotate("erin_rotate", "k1", "erin", 0, dl, "k2")
+	v.authorize("erin_w1_k1", "k1", vault, "erin", 1, dl, "withdraw|"+rcpt+"|100ugnot")
+	v.authorize("erin_w1_k2", "k2", vault, "erin", 1, dl, "withdraw|"+rcpt+"|100ugnot")
+	v.authorize("k4_w0", "k4", vault, "sa:k4", 0, dl, "withdraw|"+rcpt+"|50ugnot")
 	write(filepath.Join(*root, "r/pqvault/fixtures_test.gno"), "pqvault", *chainID, keys, v.out)
 }
 
@@ -221,7 +284,7 @@ func write(path, pkg, chainID string, keys map[string]*key, fx map[string]fixtur
 	fmt.Fprintf(&buf, "var fxKeys = map[string]fxKey{\n")
 	for _, name := range sortedKeys(keys) {
 		k := keys[name]
-		fmt.Fprintf(&buf, "%q: {param: %q, pk: %q},\n", name, k.param, b64(k.pk))
+		fmt.Fprintf(&buf, "%q: {param: %q, pk: %q, id: %q},\n", name, k.param, b64(k.pk), standaloneID(k))
 	}
 	fmt.Fprintf(&buf, "}\n\n")
 

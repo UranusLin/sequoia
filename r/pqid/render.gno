@@ -4,24 +4,30 @@ import (
 	"chain/runtime"
 	"strconv"
 	"strings"
+
+	"gno.land/p/nt/avl/pager/v0"
 )
 
 // event is one entry of the recent-activity log shown by Render.
 type event struct {
 	height int64
 	action string
-	addr   address
+	id     string
 	caller string
 	nonce  uint64
 	key    string
 }
 
-const maxEvents = 30
+const (
+	maxEvents = 30
+	pageSize  = 20 // identities per page; there is no size parameter
+	maxRealms = 50 // realms listed on an identity page
+)
 
 var events []event // oldest first, at most maxEvents
 
-func logEvent(action string, addr address, caller string, nonce uint64, key string) {
-	e := event{height: runtime.ChainHeight(), action: action, addr: addr, caller: caller, nonce: nonce, key: key}
+func logEvent(action, id, caller string, nonce uint64, key string) {
+	e := event{height: runtime.ChainHeight(), action: action, id: id, caller: caller, nonce: nonce, key: key}
 	if len(events) >= maxEvents {
 		events = append(events[1:], e)
 		return
@@ -29,24 +35,51 @@ func logEvent(action string, addr address, caller string, nonce uint64, key stri
 	events = append(events, e)
 }
 
-// Render serves "" (overview) and "<address>" (one address).
+const irreversible = "**Irreversible:** losing the post-quantum key, or revoking it, ends the identity for good. " +
+	"No account key, admin or recovery path can bring it back, and whatever a realm holds for it stays where it is.\n\n"
+
+// Render serves "" or "?page=N" (overview, identities 20 per page) and
+// "<ID>" (one identity).
 func Render(path string) string {
-	if path != "" {
-		return renderAddress(address(path))
+	if path != "" && path[0] != '?' {
+		return renderIdentity(path)
 	}
 	var b strings.Builder
-	b.WriteString("# pqid: post-quantum keys for Gno.land addresses\n\n")
-	b.WriteString("An address binds an SLH-DSA (FIPS 205) public key once, with its account key. ")
-	b.WriteString("After that only the post-quantum key can rotate or revoke it, or authorise an action ")
-	b.WriteString("in a realm that calls `Authorize`. Not audited.\n\n")
+	b.WriteString("# pqid: post-quantum identities for Gno.land\n\n")
+	b.WriteString("An identity is an SLH-DSA (FIPS 205) public key with a stable ID: either a Gno.land address ")
+	b.WriteString("that bound the key with its account key once (`Bind`), or a standalone `pq1...` ID derived ")
+	b.WriteString("from the first key (`Register`, anyone may submit it). After that only the current ")
+	b.WriteString("post-quantum key can rotate or revoke the identity, or authorise an action in a realm that ")
+	b.WriteString("calls `Authorize`. Not audited.\n\n")
+	b.WriteString(irreversible)
 
 	b.WriteString("## Totals\n\n")
 	b.WriteString("| | |\n|---|---|\n")
-	b.WriteString("| addresses ever bound | " + strconv.Itoa(nBound) + " |\n")
-	b.WriteString("| active keys | " + strconv.Itoa(nActive) + " |\n")
+	b.WriteString("| address-bound identities | " + strconv.Itoa(nAddress) + " |\n")
+	b.WriteString("| standalone identities | " + strconv.Itoa(nStandalone) + " |\n")
+	b.WriteString("| active | " + strconv.Itoa(nActive) + " |\n")
 	b.WriteString("| rotations | " + strconv.Itoa(nRotations) + " |\n")
 	b.WriteString("| revocations | " + strconv.Itoa(nRevocations) + " |\n")
 	b.WriteString("| authorizations | " + strconv.FormatUint(nAuthorizations, 10) + " |\n\n")
+
+	b.WriteString("## Identities\n\n")
+	p := pager.NewPager(records, pageSize, false)
+	p.SizeQueryParam = "" // fixed page size, so a page is always bounded
+	page, err := p.GetPageByPath(path)
+	if err != nil {
+		page = p.GetPage(1)
+	}
+	if len(page.Items) == 0 {
+		b.WriteString("None on this page.\n\n")
+	} else {
+		b.WriteString("| ID | kind | status | key ID |\n|---|---|---|---|\n")
+		for _, it := range page.Items {
+			rec := it.Value.(*record)
+			b.WriteString("| [" + it.Key + "](" + webPath(it.Key) + ") | " + rec.kind + " | " + Status(it.Key) +
+				" | `" + KeyID(rec.pk) + "` |\n")
+		}
+		b.WriteString("\n" + page.Picker(path) + "\n\n")
+	}
 
 	b.WriteString("## Recent activity\n\n")
 	writeEvents(&b, "")
@@ -56,22 +89,17 @@ func Render(path string) string {
 	b.WriteString("`" + ParamSHA2128s + "` (7,856-byte signatures) or `" + ParamSHA2128f + "` (17,088 bytes). ")
 	b.WriteString("Message (`lp(x)` = 4-byte big-endian length, then x):\n\n")
 	b.WriteString("    lp(chain ID) || lp(\"" + selfPath + "\") || lp(action) || lp(caller realm)\n")
-	b.WriteString("    || lp(address) || u64be(nonce) || lp(payload)\n\n")
+	b.WriteString("    || lp(ID) || u64be(nonce) || u64be(deadline) || lp(payload)\n\n")
+	b.WriteString("The deadline is the last block height at which the signature is accepted.\n\n")
 	b.WriteString("| action | caller realm | nonce | payload | signed by |\n|---|---|---|---|---|\n")
-	b.WriteString("| `bind` | empty | 0 | lp(parameter set) \\|\\| public key | the new key |\n")
-	b.WriteString("| `rotate` | empty | current | lp(new parameter set) \\|\\| new public key | the current key |\n")
-	b.WriteString("| `revoke` | empty | current | empty | the current key |\n")
-	b.WriteString("| `authorize` | path of the realm calling `Authorize` | current | chosen by that realm | the current key |\n\n")
+	b.WriteString("| `bind`, `register` | empty | 0 | lp(parameter set) \\|\\| public key | the new key |\n")
+	b.WriteString("| `rotate` | empty | registry counter | lp(new parameter set) \\|\\| new public key | the current key |\n")
+	b.WriteString("| `rotate-new` | empty | registry counter | same as `rotate` | the new key |\n")
+	b.WriteString("| `revoke` | empty | registry counter | empty | the current key |\n")
+	b.WriteString("| `authorize` | path of the realm calling `Authorize` | that realm's nonce for the ID | chosen by that realm | the current key |\n\n")
 	b.WriteString("Chain ID here: `" + runtime.ChainID() + "`. Do not build the message by hand: query ")
-	b.WriteString("`DigestBind`, `DigestRotate`, `DigestRevoke` or `DigestAuthorize` with `vm/qeval`; ")
-	b.WriteString("they return it in base64 with the current nonce.\n\n")
-
-	b.WriteString("## API\n\n")
-	b.WriteString("- `Bind(paramSet, pk, sig)`: direct user call only; binds the signer's address.\n")
-	b.WriteString("- `Rotate(addr, newParamSet, newPk, sig)`, `Revoke(addr, sig)`: anyone may submit; only the current post-quantum key can sign.\n")
-	b.WriteString("- `Authorize(addr, payload, sig) (nonce, keyID)`: for realms; panics on failure.\n")
-	b.WriteString("- `Status`, `IsActive`, `KeyOf`, `NonceOf`: read-only.\n\n")
-	b.WriteString("`pk` and `sig` are `[]byte` arguments, passed base64-encoded in `gnokey maketx call -args`.\n\n")
+	b.WriteString("`DigestBind`, `DigestRegister`, `DigestRotate`, `DigestRotateNew`, `DigestRevoke` or ")
+	b.WriteString("`DigestAuthorize` with `vm/qeval`; they return it in base64 with the current nonce.\n\n")
 
 	b.WriteString("## Measured gas\n\n")
 	b.WriteString(gasNotes)
@@ -80,62 +108,69 @@ func Render(path string) string {
 
 // gasNotes records measurements from local gnodev runs (Gno v1.8.1); see
 // docs/e2e-gnodev.md in the source repository. They are not live values.
-const gasNotes = `GAS USED reported by gnokey on a local gnodev chain (Gno v1.8.1), SLH-DSA-SHA2-128s keys.
-The cost moves by a few million between keys and signatures, because WOTS+ chain lengths depend on the signed values.
+const gasNotes = `GAS USED reported by gnokey on a local gnodev chain (Gno v1.8.1), SLH-DSA-SHA2-128s keys. ` +
+	`It moves by a few million between keys and signatures, because WOTS+ chain lengths depend on the signed values. ` +
+	`One SLH-DSA-SHA2-128s verification is about 39 M of it; a 128f verification about 110 M (gno test). ` +
+	"See docs/e2e-gnodev.md in the source repository for the measured transactions.\n"
 
-| transaction | gas used |
-|---|---|
-| pqid.Bind (one verification) | about 46-51 M |
-| pqid.Rotate (one verification) | about 48-52 M |
-| pqvault.Withdraw (one pqid.Authorize) | about 52-57 M |
-| pqvault.Deposit (no verification) | about 6 M |
-
-An SLH-DSA-SHA2-128f verification costs about 110 M gas (gno test).
-`
-
-func renderAddress(addr address) string {
-	if !addr.IsValid() {
-		return "# pqid\n\nNot an address. Use `:<g1... address>`.\n" // the path is not echoed
+func renderIdentity(id string) string {
+	rec, ok := records.Get(id).(*record)
+	if !ok {
+		// Only an ID that exists is echoed into the page.
+		return "# pqid\n\nNo such identity. Use `:<g1... address or pq1... ID>`.\n"
 	}
 	var b strings.Builder
-	b.WriteString("# pqid: " + string(addr) + "\n\n")
-	rec, ok := records.Get(string(addr)).(*record)
-	if !ok {
-		b.WriteString("No post-quantum key has been bound to this address.\n")
-		return b.String()
-	}
+	b.WriteString("# pqid: " + id + "\n\n")
 	b.WriteString("| | |\n|---|---|\n")
-	b.WriteString("| status | " + Status(addr) + " |\n")
+	b.WriteString("| kind | " + rec.kind + " |\n")
+	b.WriteString("| status | " + Status(id) + " |\n")
 	b.WriteString("| parameter set | " + rec.paramSet + " |\n")
 	b.WriteString("| key ID | `" + KeyID(rec.pk) + "` |\n")
 	b.WriteString("| public key (base64) | `" + encodeB64(rec.pk) + "` |\n")
-	b.WriteString("| next nonce | " + strconv.FormatUint(rec.nonce, 10) + " |\n")
-	b.WriteString("| bound at height | " + strconv.FormatInt(rec.boundAt, 10) + " |\n")
+	b.WriteString("| registry nonce (rotate, revoke) | " + strconv.FormatUint(rec.nonce, 10) + " |\n")
+	b.WriteString("| created at height | " + strconv.FormatInt(rec.createdAt, 10) + " |\n")
 	b.WriteString("| last change at height | " + strconv.FormatInt(rec.updatedAt, 10) + " |\n")
 	b.WriteString("| authorizations | " + strconv.FormatUint(rec.uses, 10) + " |\n")
 	b.WriteString("| rotations | " + strconv.Itoa(rec.rotations) + " |\n\n")
+	b.WriteString(irreversible)
+
+	b.WriteString("## Next nonce per realm\n\n")
+	if rec.realms.Size() == 0 {
+		b.WriteString("No realm has used this identity yet (every realm starts at 0).\n\n")
+	} else {
+		b.WriteString("| realm | next nonce |\n|---|---|\n")
+		rec.realms.IterateByOffset(0, maxRealms, func(k string, v any) bool {
+			b.WriteString("| `" + k + "` | " + strconv.FormatUint(v.(uint64), 10) + " |\n")
+			return false
+		})
+		if rec.realms.Size() > maxRealms {
+			b.WriteString("\nFirst " + strconv.Itoa(maxRealms) + " of " + strconv.Itoa(rec.realms.Size()) +
+				" realms; query `RealmNonceOf` for the others.\n")
+		}
+		b.WriteString("\n")
+	}
 	b.WriteString("## Recent activity\n\n")
-	writeEvents(&b, addr)
+	writeEvents(&b, id)
 	return b.String()
 }
 
-func writeEvents(b *strings.Builder, only address) {
+func writeEvents(b *strings.Builder, only string) {
 	n := 0
 	for i := len(events) - 1; i >= 0; i-- {
 		e := events[i]
-		if only != "" && e.addr != only {
+		if only != "" && e.id != only {
 			continue
 		}
 		if n == 0 {
-			b.WriteString("| height | action | address | realm | nonce | key ID |\n|---|---|---|---|---|---|\n")
+			b.WriteString("| height | action | ID | realm | nonce | key ID |\n|---|---|---|---|---|---|\n")
 		}
 		n++
 		realmCol := "-"
 		if e.caller != "" {
 			realmCol = "`" + e.caller + "`"
 		}
-		b.WriteString("| " + strconv.FormatInt(e.height, 10) + " | " + e.action + " | [" + string(e.addr) + "](" +
-			webPath(string(e.addr)) + ") | " + realmCol + " | " + strconv.FormatUint(e.nonce, 10) + " | `" + e.key + "` |\n")
+		b.WriteString("| " + strconv.FormatInt(e.height, 10) + " | " + e.action + " | [" + e.id + "](" +
+			webPath(e.id) + ") | " + realmCol + " | " + strconv.FormatUint(e.nonce, 10) + " | `" + e.key + "` |\n")
 	}
 	if n == 0 {
 		b.WriteString("None yet.\n")
@@ -143,8 +178,8 @@ func writeEvents(b *strings.Builder, only address) {
 	b.WriteString("\n")
 }
 
-// webPath returns the gnoweb link to this realm's page for one address,
+// webPath returns the gnoweb link to this realm's page for one identity,
 // e.g. /r/slhgno/pqid:g1....
-func webPath(addr string) string {
-	return strings.TrimPrefix(selfPath, runtime.ChainDomain()) + ":" + addr
+func webPath(id string) string {
+	return strings.TrimPrefix(selfPath, runtime.ChainDomain()) + ":" + id
 }
