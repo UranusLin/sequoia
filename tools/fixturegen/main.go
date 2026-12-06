@@ -45,6 +45,7 @@ var addrs = map[string]string{
 	"carol":     "g1vdshymmvta047h6lta047h6lta047h6l2asz94",
 	"dave":      "g1v3shve2lta047h6lta047h6lta047h6lel7d9l",
 	"erin":      "g1v4exjmjlta047h6lta047h6lta047h6lv8sj8d",
+	"frank":     "g1veexzmntta047h6lta047h6lta047h6lthxxu5",
 	"recipient": "g1wfjkx6tsd9jkuazlta047h6lta047h6lu0zqma",
 }
 
@@ -201,6 +202,7 @@ func main() {
 	v := &gen{chainID: *chainID, pqidPath: pqidPath, keys: keys, out: map[string]fixture{}}
 	rcpt := addrs["recipient"]
 	v.bind("erin_bind", "k1", "erin")
+	v.bind("frank_bind", "k3", "frank")
 	v.authorize("erin_withdraw_0", "k1", vault, "erin", 0, "withdraw|"+rcpt+"|300ugnot")
 	v.rotate("erin_rotate_1", "k1", "erin", 1, "k2")
 	v.authorize("erin_withdraw_2_k1", "k1", vault, "erin", 2, "withdraw|"+rcpt+"|100ugnot")

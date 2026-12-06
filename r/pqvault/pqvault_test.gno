@@ -26,6 +26,7 @@ type fxSig struct {
 // testutils.TestAddress(name); tools/fixturegen uses the same addresses.
 const (
 	erin      = address("g1v4exjmjlta047h6lta047h6lta047h6lv8sj8d")
+	frank     = address("g1veexzmntta047h6lta047h6lta047h6lthxxu5")
 	recipient = address("g1wfjkx6tsd9jkuazlta047h6lta047h6lu0zqma")
 	mallory   = address("g1d4skcmr0wfu47h6lta047h6lta047h6lz9cwc9")
 	vaultPath = "gno.land/r/slhgno/pqvault"
@@ -83,6 +84,16 @@ func TestVault(cur realm, t *testing.T) {
 	testing.SetOriginSend(coins)
 	Deposit(cross(cur))
 	uassert.Equal(t, int64(1000), BalanceOf(erin))
+
+	// A second owner, so the vault holds more than erin's balance.
+	frankCoins := chain.Coins{chain.NewCoin("ugnot", 2000)}
+	testing.SetRealm(testing.NewUserRealm(frank))
+	pqid.Bind(cross(cur), param, unb64(t, fxKeys["k3"].pk), sigOf(t, "frank_bind"))
+	testing.IssueCoins(vaultAddr, frankCoins)
+	testing.SetOriginSend(frankCoins)
+	Deposit(cross(cur))
+	uassert.Equal(t, int64(2000), BalanceOf(frank))
+	uassert.Equal(t, int64(3000), ugnot(vaultAddr))
 	testing.SetOriginSend(nil)
 
 	// The digest helper returns what the generator signed for this realm.
@@ -106,6 +117,8 @@ func TestVault(cur realm, t *testing.T) {
 	uassert.AbortsContains(t, cur, "amount must be positive", func() { Withdraw(cross(cur), erin, recipient, 0, w0) })
 	uassert.AbortsContains(t, cur, "amount must be positive", func() { Withdraw(cross(cur), erin, recipient, -300, w0) })
 	uassert.AbortsContains(t, cur, "exceeds the balance", func() { Withdraw(cross(cur), erin, recipient, 1001, w0) })
+	// Balances are per owner: erin cannot reach frank's coins.
+	uassert.AbortsContains(t, cur, "exceeds the balance", func() { Withdraw(cross(cur), erin, recipient, 2500, w0) })
 	uassert.AbortsContains(t, cur, "exceeds the balance", func() { Withdraw(cross(cur), mallory, recipient, 1, w0) })
 	uassert.AbortsContains(t, cur, "invalid recipient", func() { Withdraw(cross(cur), erin, address("g1xyz"), 300, w0) })
 	uassert.AbortsContains(t, cur, "invalid recipient", func() { Withdraw(cross(cur), erin, address(""), 300, w0) })
@@ -121,7 +134,7 @@ func TestVault(cur realm, t *testing.T) {
 	testing.SetRealm(testing.NewUserRealm(mallory))
 	Withdraw(cross(cur), erin, recipient, 300, w0)
 	uassert.Equal(t, int64(300), ugnot(recipient))
-	uassert.Equal(t, int64(700), ugnot(vaultAddr))
+	uassert.Equal(t, int64(2700), ugnot(vaultAddr))
 	uassert.Equal(t, int64(700), BalanceOf(erin))
 	uassert.Equal(t, uint64(1), pqid.NonceOf(erin))
 
@@ -143,10 +156,13 @@ func TestVault(cur realm, t *testing.T) {
 	Withdraw(cross(cur), erin, recipient, 100, sigOf(t, "erin_withdraw_2_k2"))
 	uassert.Equal(t, int64(400), ugnot(recipient))
 	uassert.Equal(t, int64(600), BalanceOf(erin))
-	uassert.Equal(t, int64(600), totalHeld)
+	uassert.Equal(t, int64(2600), totalHeld)
+	uassert.Equal(t, int64(2600), ugnot(vaultAddr))
+	uassert.Equal(t, int64(2000), BalanceOf(frank))
+	uassert.Equal(t, uint64(0), pqid.NonceOf(frank))
 
 	home := Render("")
-	for _, s := range []string{"## Balances", "## Recent activity", "600ugnot", pqid.KeyID(k2), pqid.KeyID(k1)} {
+	for _, s := range []string{"## Balances", "## Recent activity", "| 600ugnot |", "2000ugnot", pqid.KeyID(k2), pqid.KeyID(k1)} {
 		uassert.True(t, strings.Contains(home, s), "home page lacks "+s)
 	}
 	uassert.True(t, strings.Contains(Render(string(erin)), "| pqid nonce | 3 |"))
