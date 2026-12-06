@@ -175,8 +175,8 @@ export function Vault() {
       margin={
         <>
           <Note label="Measured">
-            <code>Withdraw</code> 55.5–56.7 M gas on gnodev; a withdrawal with a zero signature failed in its
-            block at 49.0 M, balance unchanged (docs/e2e-gnodev.md, steps 5–12).
+            <code>Withdraw</code> 55.9–58.1 M gas on gnodev; a withdrawal with a zero signature failed in its
+            block at 49.9 M, balance unchanged (docs/e2e-gnodev.md, steps 5–12).
           </Note>
           <Note label="Deposits">
             <code>Deposit</code> must be a direct call that sends ugnot, so the relayer cannot make it.{' '}
@@ -333,8 +333,8 @@ export function Notary() {
       margin={
         <>
           <Note label="Measured">
-            <code>Attest</code> 56.4 M gas on gnodev; an attestation past its deadline failed in its block at
-            5.7 M, before any signature work (docs/e2e-gnodev.md, steps 10 and 15).
+            <code>Attest</code> 55.4 M gas on gnodev; an attestation past its deadline failed in its block at
+            5.9 M, before any signature work (docs/e2e-gnodev.md, steps 10 and 15).
           </Note>
           <Note label="Privacy">
             The file is read and hashed in this page with WebCrypto. It is never uploaded; only its SHA-256
@@ -610,7 +610,7 @@ export function Council() {
       margin={
         <>
           <Note label="Measured">
-            <code>Propose</code> 56.5 M and <code>Approve</code> 57.6 M gas on gnodev; a third approval after
+            <code>Propose</code> 56.0 M and <code>Approve</code> 57.4 M gas on gnodev; a third approval after
             the proposal passed was refused (docs/e2e-gnodev.md, step 13).
           </Note>
           <Note label="Relayer">
@@ -783,9 +783,10 @@ export function Admin() {
       margin={
         <>
           <Note label="Measured">
-            <code>SetMessage</code> 56.8 M, <code>OfferAdmin</code> 56.7 M, <code>AcceptAdmin</code> 57.0 M
-            gas on gnodev. After the handover, the old admin's valid signature failed in its block
-            (docs/e2e-gnodev.md, step 14).
+            <code>SetMessage</code> 54.8 M, <code>OfferAdmin</code> 56.7 M, <code>AcceptAdmin</code> 57.2 M
+            gas on gnodev. After the handover, the old admin's valid signature failed in its block; an offer
+            whose admin rotated since was refused before any signature work (docs/e2e-gnodev.md, steps 14 and
+            14b).
           </Note>
           <Note label="Deploy">
             <code>r/pqconfig</code>'s first admin is set once by <code>Init</code>, which only the deploying

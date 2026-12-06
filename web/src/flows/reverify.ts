@@ -24,6 +24,8 @@ export type Reverified = {
   epoch: bigint;
   nonce: bigint;
   deadline: bigint;
+  /** The verdict of `verify` over the rebuilt bytes (the Verify plate also runs its own trace). */
+  valid: boolean;
   /** Where each input came from, for the page. */
   sources: string[];
 };
@@ -81,8 +83,9 @@ export async function reverifyPost(
   if (keyId(pk) !== row.key) bad.push(`key ID ${keyId(pk)} (the board row says ${row.key})`);
   if (bad.length) throw new ChainError(`the rebuilt message does not match the post: ${bad.join('; ')}`);
 
-  verify(pk, msg, sig);
+  const valid = verify(pk, msg, sig);
   return {
+    valid,
     pk,
     msg,
     sig,

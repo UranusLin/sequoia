@@ -1,7 +1,8 @@
 // Decoding and checking of the pqid message a realm's Digest helper returns.
 // The site never builds this format: it fetches the bytes with vm/qeval, then,
 // like tools/pqsign, decodes them and refuses to sign unless every field is
-// what the user asked for. Nonce and epoch are the only fields taken unchecked.
+// what the user asked for. Nonce and epoch are checked separately, against
+// the registry's read functions (crossCheck in flows/signedCall.ts).
 //
 //   msg = lp(chain ID) || lp(pqid path) || lp(action) || lp(caller realm) || lp(ID)
 //      || u64be(epoch) || SHA-256(current pk) || u64be(nonce) || u64be(deadline) || lp(payload)

@@ -85,7 +85,7 @@ build time (`import.meta.env`).
 | `src/crypto/slh.ts`, `signer.worker.ts`, `signer.ts` | `@noble/post-quantum` keygen and signing, and proof-of-work searches (`src/lib/pow.ts`), in a Web Worker |
 | `src/crypto/keystore.ts` | passphrase-sealed keys in IndexedDB; export and import as a file |
 | `src/lib/message.ts` | decodes the pqid message and checks every field and the deadline window against the request (as `tools/pqsign` does) |
-| `src/lib/encode.ts` | the pqid v3 encoder, used only by the simulator and to re-verify a post on chain; pinned to `fixturegen` |
+| `src/lib/encode.ts` | the pqid v3 encoder, used only by the offline simulator (re-verifying a live post uses the realm's `PostMessage`); pinned to `fixturegen` |
 | `src/lib/render.ts` | readers for the realms' Render pages (tables, escaped cells, `[ShortID](…:<ID>)` links); tested on pages captured from gnodev (`src/chain/testdata/`) |
 | `src/lib/tx.ts` | reads `MsgCall`s from a block's raw transaction (protobuf wire format) |
 | `src/lib/gnokey.ts` | the "submit it yourself" `gnokey maketx call` text for a failed relay |
@@ -214,7 +214,7 @@ the flow started, showed nothing).
   28,800-block deadline window and answers `DeadlineWindow()`. It never rotates, so the epoch is always 0.
 - Every preview result says so: the masthead states "Offline preview", each receipt carries "recorded, not
   measured", the transaction hash is a local SHA-256 digest, and the gas shown is the figure
-  `docs/e2e-gnodev.md` records for that call (the run at `2709afd`), not a measurement.
+  `docs/e2e-gnodev.md` records for that call (the run at `7bc29ea`), not a measurement.
 - Preview-only conveniences, labelled in the page: crediting a vault deposit, setting pqconfig's admin to the
   visitor's identity, advancing 10 blocks after a board cooldown, and creating the council directly. With a
   chain configured, the council and admin walkthroughs use a separate `MockChain` (`walkthrough` in
@@ -296,8 +296,9 @@ search recorded from the page's progress line): the worker does about 450,000-47
 0.1, 0.3, 1.3, 1.4, 2.6, 8.5, 10.4, 12.7, 14.8 s (median 2.6 s, mean 5.8 s); in the run before: 0.2, 0.7,
 1.3, 1.4, 1.9, 4.8, 9.3, 9.8, 16.3 s (median 1.9 s, mean 5.1 s). The expected mean is 2^21 / 452,000 = 4.6 s;
 a single search is geometric, so one in ten takes more than about 2.3 times the mean. At 20 bits (the first
-run of this round) the same worker measured about 460,000 a second, an expected mean of 2.3 s, below the 2-5 s
-aimed for, hence 21.
+run of this round) the same worker measured about 460,000 a second, an expected mean of 2.3 s, at the low end
+of the 2-5 s aimed for, with a median of 1.6 s; 21 bits doubles the expected work for an expected mean of
+4.6 s and a median near 3 s.
 
 One `pnpm e2e:live` run on a fresh `tools/dev-stack.sh` chain at `7bc29ea` (2026-12-07, Gno v1.8.1), as the
 page showed the relayer's or the funder's response:
@@ -313,7 +314,7 @@ page showed the relayer's or the funder's response:
 
 **Gas across a session.** An earlier session saw `Register` rise from about 51 M to 56.5 M. Measured with
 `tools/gas-growth.sh` ([e2e-gnodev.md](e2e-gnodev.md#gas-growth)): pqid's activity log was a slice rewritten
-on every call, up to 4.4 M more by 30 calls (fixed: a ring written in place), and the rest is AVL depth,
+on every call, up to 4.6 M more by 30 calls (measured on the `Attest` probe) (fixed: a ring written in place), and the rest is AVL depth,
 about 0.5 M more per doubling of identities.
 
 ## Keeping in step with the realms
@@ -358,5 +359,5 @@ Not done; notes for whoever does it.
 - **Key custody** is demo-grade: a passphrase-sealed record in IndexedDB (PBKDF2-SHA-256, 600,000 rounds,
   AES-256-GCM, public key and ID as additional data). The decrypted key stays in page memory while the tab
   is open.
-- **Hero and margin numbers** are quoted from `docs/e2e-gnodev.md` (one gnodev run at `2709afd`), not measured
+- **Hero and margin numbers** are quoted from `docs/e2e-gnodev.md` (one gnodev run at `7bc29ea`), not measured
   by the site; the receipts in live mode are measured.

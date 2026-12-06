@@ -49,6 +49,7 @@ describe('reverifyPost (captured from the dev stack)', () => {
   it('rebuilds nothing itself and the signature verifies', async () => {
     const [row] = parseBoard(data('board.md'));
     const r = await reverifyPost(fakeClient(evals), defaultRealms, row, noble);
+    expect(r.valid).toBe(true);
     expect(noble(r.pk, r.msg, r.sig)).toBe(true);
     expect(r.epoch).toBe(0n);
     expect(r.nonce).toBe(0n);

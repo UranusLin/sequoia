@@ -14,18 +14,18 @@ import { defaultRealms, type Realms } from './config';
 import { ChainError, type ChainClient, type RelayResult, type TxStatus } from './types';
 import type { PowSolution } from '../lib/pow';
 
-/** Gas recorded for each call in docs/e2e-gnodev.md (one gnodev run at 2709afd, Gno v1.8.1). */
+/** Gas recorded for each call in docs/e2e-gnodev.md (one gnodev run at 7bc29ea, Gno v1.8.1). */
 export const RECORDED_GAS: Record<string, number> = {
-  Register: 51_363_542,
-  Post: 53_561_829,
-  Withdraw: 55_539_164,
-  Attest: 56_401_918,
-  Propose: 56_455_452,
-  Approve: 57_595_656,
-  SetMessage: 56_755_675,
-  OfferAdmin: 56_723_868,
-  AcceptAdmin: 56_958_266,
-  NewCouncil: 8_051_497,
+  Register: 52_588_450,
+  Post: 56_691_362,
+  Withdraw: 56_736_859,
+  Attest: 55_364_579,
+  Propose: 55_999_473,
+  Approve: 57_416_466,
+  SetMessage: 54_842_203,
+  OfferAdmin: 56_727_898,
+  AcceptAdmin: 57_217_948,
+  NewCouncil: 8_242_977,
 };
 
 type Identity = {

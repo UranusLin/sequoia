@@ -336,7 +336,7 @@ keys, default difficulty 21 bits; full log in `.scratch/relayer-e2e.log` (git-ig
 | 4b | `pqvault.Withdraw(<visitor>, <fresh address>, 750000, …)` | 200; vault 2000000 → 1250000, recipient `""` → `750000ugnot` | 57,596,359 | 1,249,800 |
 | 4c | `pqid.Register` of a second visitor (with proof of work) | 200 | 51,303,099 | 1,473,000 |
 | 4c | (funder account, gnokey) `pqcouncil.NewCouncil("<visitor 1>,<visitor 2>", 2)` | OK, council 0 | - | - |
-| 4c | `pqcouncil.Propose`, then `Approve` by the second visitor | 200, 200; proposal 0 passed | 57,410,632; 55,096,346 | 1,854,600; 1,552,400 |
+| 4c | `pqcouncil.Propose`, then `Approve` by the second visitor | 200, 200; the proposal page's title then read `# Proposal 0 (council [0](…), confirmed)` | 57,410,632; 55,096,346 | 1,854,600; 1,552,400 |
 | 5 | `pqvault.Deposit`; a body with a `"send"` field | 403 not on the allowlist; 400 unknown field | - | 0 |
 | 6 | 70,067-byte body | 413 | - | 0 |
 | 7 | `Attest` with a valid signature over another note, simulation **on** | 422 `pqid: invalid signature for gno.land/r/slhgno/pqnotary`, `broadcast: false`; balance and sequence unchanged | 50,713,377 (simulated) | **0** |

@@ -62,7 +62,7 @@ const limits: [string, string][] = [
   ],
   [
     'Gas',
-    'About 49–59 M gas for each call that verifies one signature, about 92 M for a rotation (two signatures). A failed signature still costs its submitter about 49 M. Measured on gnodev, one run, Gno v1.8.1.',
+    'About 51–59 M gas for each call that verifies one signature, 93–96 M for a rotation (two signatures). A failed signature still costs its submitter about 50 M. Measured on gnodev, one run, Gno v1.8.1.',
   ],
   [
     'Spam',
