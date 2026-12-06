@@ -21,7 +21,20 @@
 //	pqsign withdraw -key alice.key -id <ID> -to g1... -amount 1000 -from <any>
 //	pqsign call     -key alice.key -id <ID> -realm <path> -func <Func> -digest '<DigestExpr>' \
 //	                -payload '<exact payload>' -args ... -from <any>
-//	pqsign sign     -key alice.key -msg <base64 message> [-remote host:port]
+//	pqsign sign     -key alice.key -msg <base64 message> [-remote host:port] \
+//	                [-expect-new-key <64 hex>] [-expect-revoke <ID>]
+//	pqsign pow      -url <relayer or funder> -action register|fund -subject <pk base64 or ID>
+//
+// Before signing, every field of the message is printed in full, including
+// the parameter set, public key and key ID of a key being bound or rotated
+// to. The nonce and the epoch are cross-checked against the registry's read
+// functions (NonceOf, RealmNonceOf, EpochOf, KeyOf) on the same node: that
+// stops a node that lies in the Digest helper only, not one that lies
+// everywhere; the deadline (default 100 blocks) is what bounds the damage.
+// bind, register, rotate and revoke ask for confirmation on the terminal
+// (-yes skips it, for scripts). sign refuses registry actions unless
+// -expect-new-key names the SHA-256 of the key being bound (all 64 hex
+// digits), or -expect-revoke names the identity being revoked.
 //
 // In -digest and -args of call, {id} and {deadline} are replaced by the
 // identity and the deadline; the signature is appended as the last -args.
@@ -31,6 +44,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
@@ -91,6 +105,8 @@ func main() {
 		err = cmdPubkey(args)
 	case "sign":
 		err = cmdSign(args)
+	case "pow":
+		err = cmdPow(args)
 	case "bind", "register", "rotate", "revoke", "withdraw", "call":
 		err = cmdAction(cmd, args)
 	default:
@@ -103,7 +119,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: pqsign keygen|pubkey|bind|register|rotate|revoke|withdraw|call|sign [flags]  (pqsign <cmd> -h for flags)")
+	fmt.Fprintln(os.Stderr, "usage: pqsign keygen|pubkey|bind|register|rotate|revoke|withdraw|call|sign|pow [flags]  (pqsign <cmd> -h for flags)")
 	os.Exit(2)
 }
 
@@ -152,14 +168,24 @@ func cmdPubkey(args []string) error {
 }
 
 // cmdSign signs a message obtained elsewhere and prints the base64
-// signature. It shows the message, and checks only that it names the
-// signing key and that its deadline is within the window above the node's
-// current height (read from -remote).
+// signature. It shows every field, and checks that the message names the
+// signing key, the -chainid and -pqid given, a deadline within the window
+// above the node's current height, and the nonce and epoch the registry
+// reports. A registry action (bind, register, rotate, rotate-new, revoke)
+// is refused unless -expect-new-key names the SHA-256 of the key being
+// bound (all 64 hex digits) or -expect-revoke names the identity: a bare
+// "sign this" must not be enough to hand an identity to someone else.
 func cmdSign(args []string) error {
 	fs := flag.NewFlagSet("sign", flag.ExitOnError)
 	keyPath := fs.String("key", "", "key file")
 	msgB64 := fs.String("msg", "", "base64 message returned by a Digest helper")
-	remote := fs.String("remote", "127.0.0.1:26657", "node RPC address, for the current height")
+	var n netFlags
+	fs.StringVar(&n.remote, "remote", "127.0.0.1:26657", "node RPC address, for the current height and the registry reads")
+	fs.StringVar(&n.chainID, "chainid", "dev", "chain ID the message must name")
+	fs.StringVar(&n.pqid, "pqid", "gno.land/r/slhgno/pqid", "pqid realm path the message must name")
+	fs.StringVar(&n.gnokey, "gnokey", "gnokey", "gnokey binary (for vm/qeval)")
+	expectNew := fs.String("expect-new-key", "", "bind, register, rotate, rotate-new: SHA-256 of the public key being bound, 64 hex digits")
+	expectRevoke := fs.String("expect-revoke", "", "revoke: the identity you mean to revoke, in full")
 	fs.Parse(args)
 	k, err := loadKey(*keyPath)
 	if err != nil {
@@ -174,14 +200,30 @@ func cmdSign(args []string) error {
 		return err
 	}
 	fmt.Fprint(os.Stderr, m.describe())
-	if !bytes.Equal(m.keyID, keyHash(k.pk)) {
-		return errors.New("refusing to sign: the message names another key")
+	if err := checkExpected(m, *expectNew, *expectRevoke); err != nil {
+		return err
 	}
-	h, err := chainHeight(*remote)
+	switch {
+	case m.chainID != n.chainID:
+		return fmt.Errorf("refusing to sign: message is for chain %q, want %q (-chainid)", m.chainID, n.chainID)
+	case m.realm != n.pqid:
+		return fmt.Errorf("refusing to sign: message names registry %q, want %q (-pqid)", m.realm, n.pqid)
+	case m.action != "rotate-new" && !bytes.Equal(m.keyID, keyHash(k.pk)):
+		return errors.New("refusing to sign: the message names another key")
+	case m.action == "rotate-new":
+		// Signed by the new key, which must be the one the payload binds.
+		if _, pk, err := splitKeyPayload(m.payload); err != nil || !bytes.Equal(pk, k.pk) {
+			return errors.New("refusing to sign: a rotate-new message is signed by the new key it names, and -key is another key")
+		}
+	}
+	h, err := chainHeight(n.remote)
 	if err != nil {
-		return fmt.Errorf("reading the chain height from %s: %v", *remote, err)
+		return fmt.Errorf("reading the chain height from %s: %v", n.remote, err)
 	}
 	if err := checkWindow(m.deadline, h); err != nil {
+		return err
+	}
+	if err := crossCheck(gnokeyReader(n), n.pqid, m); err != nil {
 		return err
 	}
 	sig, err := k.sign(msg)
@@ -189,6 +231,44 @@ func cmdSign(args []string) error {
 		return err
 	}
 	fmt.Println(b64.EncodeToString(sig))
+	return nil
+}
+
+// registryActions are the pqid actions that bind a key to an identity or
+// end it. sign refuses them without an explicit expectation.
+var registryActions = map[string]bool{"bind": true, "register": true, "rotate": true, "rotate-new": true, "revoke": true}
+
+// checkExpected refuses a registry action unless the caller named what it
+// does: the full SHA-256 of the key being bound, or the identity being
+// revoked. Comparing all 32 bytes matters: a short key ID can be ground.
+func checkExpected(m message, expectNew, expectRevoke string) error {
+	if !registryActions[m.action] {
+		return nil
+	}
+	if m.action == "revoke" {
+		if expectRevoke == "" {
+			return errors.New("refusing to sign a revoke: it ends identity " + m.id + " for good; pass -expect-revoke " + m.id + " if that is what you mean")
+		}
+		if expectRevoke != m.id {
+			return fmt.Errorf("refusing to sign: the message revokes %s, not %s", m.id, expectRevoke)
+		}
+		return nil
+	}
+	param, pk, err := splitKeyPayload(m.payload)
+	if err != nil {
+		return err
+	}
+	got := hex.EncodeToString(keyHash(pk))
+	if expectNew == "" {
+		return fmt.Errorf("refusing to sign a %s: it binds the %s key %s (SHA-256 %s) to identity %s; pass -expect-new-key %s if that is the key you mean",
+			m.action, param, b64.EncodeToString(pk), got, m.id, got)
+	}
+	if len(expectNew) != 64 {
+		return errors.New("-expect-new-key must be the full SHA-256 of the public key, 64 hex digits (a short key ID can be ground to look alike)")
+	}
+	if !strings.EqualFold(expectNew, got) {
+		return fmt.Errorf("refusing to sign: the message binds key %s, not the expected %s", got, strings.ToLower(expectNew))
+	}
 	return nil
 }
 
@@ -208,7 +288,7 @@ func checkWindow(deadline, h int64) error {
 type netFlags struct {
 	remote, chainID, pqid, vault, gnokey, home, from, gasFee, simulate string
 	gasWanted, deadline, ttl                                           int64
-	broadcast, pwStdin                                                 bool
+	broadcast, pwStdin, yes                                            bool
 }
 
 func (n *netFlags) register(fs *flag.FlagSet) {
@@ -226,6 +306,7 @@ func (n *netFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&n.simulate, "simulate", "test", "gnokey -simulate mode: test, skip or only")
 	fs.BoolVar(&n.broadcast, "broadcast", false, "run gnokey maketx call instead of printing it")
 	fs.BoolVar(&n.pwStdin, "insecure-password-stdin", false, "pass -insecure-password-stdin to gnokey")
+	fs.BoolVar(&n.yes, "yes", false, "bind, register, rotate, revoke: sign without asking for confirmation on the terminal")
 }
 
 // want is what one message must contain before pqsign signs it. keyID is
@@ -339,8 +420,13 @@ func cmdAction(cmd string, args []string) error {
 		return errors.New("the identity flag (-addr or -id) is required")
 	}
 
+	type fetched struct {
+		msg []byte
+		key *key
+	}
+	var msgs []fetched
 	for _, r := range reqs {
-		msgB64, err := qeval(n, r.query)
+		msgB64, err := qevalString(n, r.query)
 		if err != nil {
 			return err
 		}
@@ -356,7 +442,18 @@ func cmdAction(cmd string, args []string) error {
 		if err := m.check(n, r.want, deadline); err != nil {
 			return err
 		}
-		sig, err := r.key.sign(msg)
+		if err := crossCheck(gnokeyReader(n), n.pqid, m); err != nil {
+			return err
+		}
+		msgs = append(msgs, fetched{msg, r.key})
+	}
+	if registryActions[reqs[0].want.action] && !n.yes {
+		if err := confirm(fmt.Sprintf("Sign this %s of %s? Type yes: ", cmd, reqs[0].want.id)); err != nil {
+			return err
+		}
+	}
+	for _, f := range msgs {
+		sig, err := f.key.sign(f.msg)
 		if err != nil {
 			return err
 		}
@@ -473,22 +570,180 @@ func call(pkg, fn string, args ...string) string {
 
 func q(s string) string { return strconv.Quote(s) }
 
-var qevalString = regexp.MustCompile(`(?m)^data: \("([A-Za-z0-9+/=]*)" string\)\s*$`)
-
-// qeval runs `gnokey query vm/qeval` and returns the string result.
-func qeval(n netFlags, expr string) (string, error) {
+// qeval runs `gnokey query vm/qeval` and returns its result lines, the
+// text after "data: ", e.g. `("abc" string)` or `(7 uint64)`, one line per
+// returned value.
+func qeval(n netFlags, expr string) ([]string, error) {
 	argv := []string{"query", "vm/qeval", "-remote", n.remote, "-data", expr}
 	var out, errb bytes.Buffer
 	c := exec.Command(n.gnokey, argv...)
 	c.Stdout, c.Stderr = &out, &errb
 	if err := c.Run(); err != nil {
-		return "", fmt.Errorf("qeval %s: %v\n%s%s", expr, err, out.String(), firstLines(errb.String(), 6))
+		return nil, fmt.Errorf("qeval %s: %v\n%s%s", expr, err, out.String(), firstLines(errb.String(), 6))
 	}
-	m := qevalString.FindStringSubmatch(out.String())
-	if m == nil {
-		return "", fmt.Errorf("qeval %s: unexpected output:\n%s", expr, out.String())
+	vals, err := qevalLines(out.String())
+	if err != nil {
+		return nil, fmt.Errorf("qeval %s: %v", expr, err)
+	}
+	return vals, nil
+}
+
+// qevalLines extracts the result lines from gnokey's output: the line
+// starting "data: " and the lines after it.
+func qevalLines(out string) ([]string, error) {
+	i := strings.Index(out, "data: ")
+	if i < 0 {
+		return nil, fmt.Errorf("unexpected output:\n%s", out)
+	}
+	var vals []string
+	for _, l := range strings.Split(out[i+len("data: "):], "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			vals = append(vals, l)
+		}
+	}
+	return vals, nil
+}
+
+var reQevalValue = regexp.MustCompile(`^\((.*) ([a-z0-9]+)\)$`)
+
+// qevalValue parses one result line `(<value> <type>)`. A string is
+// unquoted; Gno v1.8.1 prints a string that was never assigned as
+// `( string)`, which is "" here.
+func qevalValue(line, typ string) (string, error) {
+	if line == "( "+typ+")" {
+		return "", nil
+	}
+	m := reQevalValue.FindStringSubmatch(line)
+	if m == nil || m[2] != typ {
+		return "", fmt.Errorf("want a %s result, got %q", typ, line)
+	}
+	if typ == "string" {
+		return strconv.Unquote(m[1])
 	}
 	return m[1], nil
+}
+
+// qevalString returns the single string result of expr.
+func qevalString(n netFlags, expr string) (string, error) {
+	vals, err := qeval(n, expr)
+	if err != nil {
+		return "", err
+	}
+	if len(vals) != 1 {
+		return "", fmt.Errorf("qeval %s: want one result, got %d", expr, len(vals))
+	}
+	v, err := qevalValue(vals[0], "string")
+	if err != nil {
+		return "", fmt.Errorf("qeval %s: %v", expr, err)
+	}
+	return v, nil
+}
+
+// registryReader evaluates a read-only expression on the node.
+type registryReader func(expr string) ([]string, error)
+
+func gnokeyReader(n netFlags) registryReader {
+	return func(expr string) ([]string, error) { return qeval(n, expr) }
+}
+
+func readUint(r registryReader, expr string) (uint64, error) {
+	vals, err := r(expr)
+	if err != nil {
+		return 0, err
+	}
+	if len(vals) != 1 {
+		return 0, fmt.Errorf("%s: want one result, got %d", expr, len(vals))
+	}
+	v, err := qevalValue(vals[0], "uint64")
+	if err != nil {
+		return 0, fmt.Errorf("%s: %v", expr, err)
+	}
+	return strconv.ParseUint(v, 10, 64)
+}
+
+// crossCheck compares the epoch, nonce and key a Digest helper put in the
+// message with what the registry's read functions report: for bind and
+// register an unused ID at epoch 0 and nonce 0; for rotate, rotate-new and
+// revoke EpochOf and NonceOf; for authorize EpochOf, RealmNonceOf for the
+// caller realm, and KeyOf. A node that returns a future nonce in a Digest
+// helper would get a signature that only becomes usable later; this refuses
+// it. It is the same node, so a node that lies consistently is not caught:
+// the deadline bounds how long such a signature lives.
+func crossCheck(r registryReader, pqidPath string, m message) error {
+	id := strconv.Quote(m.id)
+	switch m.action {
+	case "bind", "register":
+		if m.epoch != 0 || m.nonce != 0 {
+			return fmt.Errorf("refusing to sign: a %s message has epoch 0 and nonce 0, got %d and %d", m.action, m.epoch, m.nonce)
+		}
+		vals, err := r(pqidPath + ".Status(" + id + ")")
+		if err != nil {
+			return err
+		}
+		if len(vals) != 1 {
+			return errors.New("Status: want one result")
+		}
+		st, err := qevalValue(vals[0], "string")
+		if err != nil {
+			return err
+		}
+		if st != "none" {
+			return fmt.Errorf("refusing to sign: the registry reports %s as %q, not a new identity", m.id, st)
+		}
+		return nil
+	}
+	epoch, err := readUint(r, pqidPath+".EpochOf("+id+")")
+	if err != nil {
+		return err
+	}
+	if m.epoch != epoch {
+		return fmt.Errorf("refusing to sign: message names epoch %d, the registry's EpochOf says %d", m.epoch, epoch)
+	}
+	var nonce uint64
+	var what string
+	if m.action == "authorize" {
+		what = "RealmNonceOf(" + id + ", " + strconv.Quote(m.caller) + ")"
+	} else {
+		what = "NonceOf(" + id + ")"
+	}
+	if nonce, err = readUint(r, pqidPath+"."+what); err != nil {
+		return err
+	}
+	if m.nonce != nonce {
+		return fmt.Errorf("refusing to sign: message names nonce %d, the registry's %s says %d", m.nonce, what, nonce)
+	}
+	vals, err := r(pqidPath + ".KeyOf(" + id + ")")
+	if err != nil {
+		return err
+	}
+	if len(vals) != 2 {
+		return errors.New("KeyOf: want two results")
+	}
+	pkB64, err := qevalValue(vals[1], "string")
+	if err != nil {
+		return err
+	}
+	pk, err := b64.DecodeString(pkB64)
+	if err != nil || !bytes.Equal(keyHash(pk), m.keyID) {
+		return fmt.Errorf("refusing to sign: message names key %x, the registry's KeyOf names another", m.keyID)
+	}
+	return nil
+}
+
+// confirm asks on the terminal (not stdin, which carries gnokey's password
+// in scripts) and fails unless the answer is "yes".
+func confirm(prompt string) error {
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		return errors.New("no terminal to confirm on; read the message above and pass -yes to sign it")
+	}
+	defer tty.Close()
+	fmt.Fprint(tty, prompt)
+	line, _ := bufio.NewReader(tty).ReadString('\n')
+	if strings.TrimSpace(line) != "yes" {
+		return errors.New("not confirmed; nothing was signed")
+	}
+	return nil
 }
 
 // message is the decoded pqid/v3 message, for display and checks.
@@ -547,15 +802,46 @@ func parseMessage(b []byte) (message, error) {
 	return m, nil
 }
 
+// describe prints every field in full. For bind, register, rotate and
+// rotate-new it decodes the payload: the parameter set, the public key
+// (base64) and its SHA-256, the key the identity is about to be bound to.
 func (m message) describe() string {
-	payload := strconv.Quote(string(m.payload))
+	var b strings.Builder
+	fmt.Fprintf(&b, "signing pqid/v3 message (every field, in full):\n  chain:    %s\n  registry: %s\n  action:   %s\n  caller:   %s\n"+
+		"  identity: %s\n  epoch:    %d\n  key:      %x (SHA-256 of the identity's current key; key ID %x)\n  nonce:    %d\n  deadline: %d\n",
+		m.chainID, m.realm, m.action, m.caller, m.id, m.epoch, m.keyID, m.keyID[:8], m.nonce, m.deadline)
 	switch m.action {
 	case "bind", "register", "rotate", "rotate-new":
-		payload = fmt.Sprintf("%d bytes (parameter set and public key)", len(m.payload))
+		param, pk, err := splitKeyPayload(m.payload)
+		if err != nil {
+			fmt.Fprintf(&b, "  payload:  MALFORMED key payload (%v): %x\n", err, m.payload)
+			break
+		}
+		h := keyHash(pk)
+		verb := "binds"
+		if m.action == "rotate" || m.action == "rotate-new" {
+			verb = "rotates the identity to"
+		}
+		fmt.Fprintf(&b, "  payload:  %s this key:\n    parameter set: %s\n    public key:    %s\n    SHA-256:       %x\n    key ID:        %x\n",
+			verb, param, b64.EncodeToString(pk), h, h[:8])
+	case "revoke":
+		fmt.Fprintf(&b, "  payload:  (empty) REVOKES identity %s for good\n", m.id)
+	default:
+		fmt.Fprintf(&b, "  payload:  %s\n", strconv.Quote(string(m.payload)))
 	}
-	return fmt.Sprintf("signing pqid/v3 message:\n  chain:    %s\n  registry: %s\n  action:   %s\n  caller:   %s\n"+
-		"  identity: %s\n  epoch:    %d\n  key ID:   %x\n  nonce:    %d\n  deadline: %d\n  payload:  %s\n",
-		m.chainID, m.realm, m.action, m.caller, m.id, m.epoch, m.keyID, m.nonce, m.deadline, payload)
+	return b.String()
+}
+
+// splitKeyPayload decodes lp(parameter set) || pk.
+func splitKeyPayload(p []byte) (string, []byte, error) {
+	if len(p) < 4 {
+		return "", nil, errors.New("key payload too short")
+	}
+	l := binary.BigEndian.Uint32(p)
+	if uint64(len(p)) != 4+uint64(l)+32 {
+		return "", nil, errors.New("key payload is not lp(parameter set) || 32-byte key")
+	}
+	return string(p[4 : 4+l]), p[4+l:], nil
 }
 
 // keyPayload is lp(parameter set) || pk, the payload of bind, register and
@@ -665,4 +951,75 @@ func firstLines(s string, n int) string {
 		lines = lines[:n]
 	}
 	return strings.Join(lines, "\n")
+}
+
+// cmdPow asks a relayer (action register, subject = base64 public key) or
+// the demo funder (action fund, subject = pq1 ID) for a proof-of-work
+// challenge, solves it, and prints the "pow" object to send with the
+// request: {"challenge": ..., "nonce": "..."}. See docs/relayer.md.
+func cmdPow(args []string) error {
+	fs := flag.NewFlagSet("pow", flag.ExitOnError)
+	url := fs.String("url", "http://127.0.0.1:8090", "relayer or funder base URL")
+	action := fs.String("action", "register", "register (relayer) or fund (funder)")
+	subject := fs.String("subject", "", "register: the base64 public key; fund: the pq1 identity")
+	fs.Parse(args)
+	if *subject == "" {
+		return errors.New("pow: -subject is required")
+	}
+	body, _ := json.Marshal(map[string]string{"action": *action, "subject": *subject})
+	cl := &http.Client{Timeout: 15 * time.Second}
+	resp, err := cl.Post(strings.TrimSuffix(*url, "/")+"/v1/challenge", "application/json", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var ch struct {
+		Challenge string `json:"challenge"`
+		Error     string `json:"error"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&ch); err != nil {
+		return fmt.Errorf("pow: challenge: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("pow: challenge: HTTP %d: %s", resp.StatusCode, ch.Error)
+	}
+	tok, err := b64.DecodeString(ch.Challenge)
+	if err != nil || len(tok) < 3 {
+		return errors.New("pow: malformed challenge")
+	}
+	t0 := time.Now()
+	nonce := solvePow(tok, int(tok[2]))
+	fmt.Fprintf(os.Stderr, "pow: difficulty %d bits, nonce %d, %s\n", tok[2], nonce, time.Since(t0).Round(time.Millisecond))
+	out, _ := json.Marshal(map[string]string{"challenge": ch.Challenge, "nonce": strconv.FormatUint(nonce, 10)})
+	fmt.Println(string(out))
+	return nil
+}
+
+// solvePow returns the first nonce such that SHA-256(token || u64be(nonce))
+// starts with at least bits zero bits.
+func solvePow(token []byte, bits int) uint64 {
+	buf := make([]byte, len(token)+8)
+	copy(buf, token)
+	for nonce := uint64(0); ; nonce++ {
+		binary.BigEndian.PutUint64(buf[len(token):], nonce)
+		if leadingZeroBits(sha256.Sum256(buf)) >= bits {
+			return nonce
+		}
+	}
+}
+
+func leadingZeroBits(h [32]byte) int {
+	n := 0
+	for _, c := range h {
+		if c == 0 {
+			n += 8
+			continue
+		}
+		for c&0x80 == 0 {
+			n++
+			c <<= 1
+		}
+		break
+	}
+	return n
 }

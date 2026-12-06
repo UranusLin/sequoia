@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -173,5 +175,154 @@ func TestShellJoin(t *testing.T) {
 	}
 	if !hasFlag([]string{"-payload", ""}, "payload") || !hasFlag([]string{"-payload="}, "payload") || hasFlag([]string{"-id", "x"}, "payload") {
 		t.Fatal("hasFlag")
+	}
+}
+
+// keyMsg builds a pqid message with a key payload (bind, register, rotate).
+func keyMsg(action, id string, epoch, nonce uint64, keyID, pk []byte) message {
+	return message{chainID: "dev", realm: "gno.land/r/ns/pqid", action: action, id: id, epoch: epoch, nonce: nonce,
+		keyID: keyID, deadline: 1000, payload: keyPayload("SLH-DSA-SHA2-128s", pk)}
+}
+
+// TestDescribeShowsEverything: a rotation shows the key it rotates to, in
+// full (parameter set, base64 key, SHA-256), so a phished rotation to an
+// attacker's key is visible before signing.
+func TestDescribeShowsEverything(t *testing.T) {
+	pk := bytes.Repeat([]byte{7}, 32)
+	cur := keyHash(bytes.Repeat([]byte{1}, 32))
+	d := keyMsg("rotate", "pq1abc", 3, 4, cur, pk).describe()
+	h := keyHash(pk)
+	for _, want := range []string{"SLH-DSA-SHA2-128s", base64.StdEncoding.EncodeToString(pk), fmt.Sprintf("%x", h),
+		fmt.Sprintf("%x", cur), "rotates the identity to", "epoch:    3", "nonce:    4", "identity: pq1abc"} {
+		if !strings.Contains(d, want) {
+			t.Errorf("describe lacks %q:\n%s", want, d)
+		}
+	}
+	if d := (message{action: "revoke", id: "pq1abc", keyID: cur}).describe(); !strings.Contains(d, "REVOKES identity pq1abc") {
+		t.Errorf("revoke: %s", d)
+	}
+	if d := (message{action: "authorize", keyID: cur, payload: []byte("post|hi")}).describe(); !strings.Contains(d, `"post|hi"`) {
+		t.Errorf("authorize: %s", d)
+	}
+}
+
+// TestSignNeedsExpectation: the generic sign command refuses a registry
+// action unless the caller names the full SHA-256 of the key being bound,
+// or the identity being revoked.
+func TestSignNeedsExpectation(t *testing.T) {
+	pk := bytes.Repeat([]byte{7}, 32)
+	full := fmt.Sprintf("%x", keyHash(pk))
+	other := fmt.Sprintf("%x", keyHash(bytes.Repeat([]byte{8}, 32)))
+	for _, action := range []string{"bind", "register", "rotate", "rotate-new"} {
+		m := keyMsg(action, "pq1abc", 0, 0, keyHash(pk), pk)
+		if err := checkExpected(m, "", ""); err == nil || !strings.Contains(err.Error(), full) {
+			t.Errorf("%s without -expect-new-key: %v", action, err)
+		}
+		if err := checkExpected(m, other, ""); err == nil {
+			t.Errorf("%s with another key accepted", action)
+		}
+		if err := checkExpected(m, full[:16], ""); err == nil {
+			t.Errorf("%s with a 16-hex key ID accepted", action)
+		}
+		if err := checkExpected(m, strings.ToUpper(full), ""); err != nil {
+			t.Errorf("%s with the right key: %v", action, err)
+		}
+	}
+	rv := message{action: "revoke", id: "pq1abc"}
+	if checkExpected(rv, "", "") == nil || checkExpected(rv, "", "pq1abd") == nil || checkExpected(rv, full, "") == nil {
+		t.Error("revoke accepted without naming the identity")
+	}
+	if err := checkExpected(rv, "", "pq1abc"); err != nil {
+		t.Error(err)
+	}
+	if err := checkExpected(message{action: "authorize"}, "", ""); err != nil {
+		t.Error(err)
+	}
+}
+
+// fakeRegistry answers the qeval expressions crossCheck sends.
+func fakeRegistry(answers map[string][]string) registryReader {
+	return func(expr string) ([]string, error) {
+		if v, ok := answers[expr]; ok {
+			return v, nil
+		}
+		return nil, fmt.Errorf("unexpected query %s", expr)
+	}
+}
+
+// TestCrossCheck: the nonce, epoch and key in the bytes to sign must be
+// what the registry's read functions say; a node that returns a future
+// nonce in a Digest helper is refused.
+func TestCrossCheck(t *testing.T) {
+	const pq = "gno.land/r/ns/pqid"
+	pk := bytes.Repeat([]byte{7}, 32)
+	pkB64 := base64.StdEncoding.EncodeToString(pk)
+	reg := fakeRegistry(map[string][]string{
+		pq + `.EpochOf("g1a")`:                      {"(2 uint64)"},
+		pq + `.RealmNonceOf("g1a", "gno.land/r/x")`: {"(5 uint64)"},
+		pq + `.NonceOf("g1a")`:                      {"(1 uint64)"},
+		pq + `.KeyOf("g1a")`:                        {`("SLH-DSA-SHA2-128s" string)`, `("` + pkB64 + `" string)`},
+		pq + `.Status("pq1new")`:                    {`("none" string)`},
+		pq + `.Status("g1a")`:                       {`("active" string)`},
+	})
+	auth := message{action: "authorize", caller: "gno.land/r/x", id: "g1a", epoch: 2, nonce: 5, keyID: keyHash(pk)}
+	if err := crossCheck(reg, pq, auth); err != nil {
+		t.Fatal(err)
+	}
+	for name, m := range map[string]message{
+		"future nonce":        func() message { x := auth; x.nonce = 6; return x }(),
+		"old epoch":           func() message { x := auth; x.epoch = 1; return x }(),
+		"other key":           func() message { x := auth; x.keyID = keyHash([]byte("x")); return x }(),
+		"rotate nonce":        {action: "rotate", id: "g1a", epoch: 2, nonce: 2, keyID: keyHash(pk)},
+		"register at nonce 1": keyMsg("register", "pq1new", 0, 1, keyHash(pk), pk),
+		"bind an existing ID": keyMsg("bind", "g1a", 0, 0, keyHash(pk), pk),
+	} {
+		if err := crossCheck(reg, pq, m); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	for _, m := range []message{
+		{action: "revoke", id: "g1a", epoch: 2, nonce: 1, keyID: keyHash(pk)},
+		keyMsg("register", "pq1new", 0, 0, keyHash(pk), pk),
+	} {
+		if err := crossCheck(reg, pq, m); err != nil {
+			t.Errorf("%s: %v", m.action, err)
+		}
+	}
+}
+
+// TestQevalParsing: gnokey's qeval output, including the `( string)` that
+// Gno v1.8.1 prints for a string that was never assigned.
+func TestQevalParsing(t *testing.T) {
+	vals, err := qevalLines("height: 0\ndata: (\"SLH-DSA-SHA2-128s\" string)\n(\"AQID\" string)\n")
+	if err != nil || len(vals) != 2 {
+		t.Fatalf("%v %v", vals, err)
+	}
+	for line, want := range map[string]string{`("a\"b" string)`: `a"b`, `( string)`: "", `("" string)`: ""} {
+		if got, err := qevalValue(line, "string"); err != nil || got != want {
+			t.Errorf("%s: %q %v", line, got, err)
+		}
+	}
+	if got, err := qevalValue("(7 uint64)", "uint64"); err != nil || got != "7" {
+		t.Errorf("uint64: %q %v", got, err)
+	}
+	if _, err := qevalValue("(7 int)", "uint64"); err == nil {
+		t.Error("accepted another type")
+	}
+	if _, err := qevalLines("nothing"); err == nil {
+		t.Error("accepted output without data")
+	}
+}
+
+func TestPow(t *testing.T) {
+	tok := []byte("challenge-token")
+	n := solvePow(tok, 12)
+	buf := append(append([]byte{}, tok...), make([]byte, 8)...)
+	binary.BigEndian.PutUint64(buf[len(tok):], n)
+	if leadingZeroBits(sha256.Sum256(buf)) < 12 {
+		t.Fatal("solution does not meet the difficulty")
+	}
+	if leadingZeroBits([32]byte{0, 0x10}) != 11 || leadingZeroBits([32]byte{0x80}) != 0 {
+		t.Fatal("leadingZeroBits")
 	}
 }
