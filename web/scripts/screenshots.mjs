@@ -99,7 +99,7 @@ async function shoot(browser, vp, tag, save) {
   // Vault: fund my identity (demo funder), then withdraw part of it.
   await at('#vault');
   await page.getByRole('button', { name: /Fund my identity/ }).click();
-  await page.locator('#vault .actions .mono', { hasText: 'deposited' }).waitFor({ timeout: 60_000 });
+  await page.locator('#vault [data-testid=fund-ok]').waitFor({ timeout: 90_000 });
   await page.getByRole('button', { name: 'Sign and withdraw' }).click();
   await page.locator('#vault .receipt').waitFor({ timeout: SIGN });
   await page.waitForTimeout(2500);
