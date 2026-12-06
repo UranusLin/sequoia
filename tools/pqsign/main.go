@@ -203,30 +203,11 @@ func cmdSign(args []string) error {
 		return err
 	}
 	fmt.Fprint(os.Stderr, m.describe())
-	if err := checkExpected(m, *expectNew, *expectRevoke); err != nil {
-		return err
-	}
-	switch {
-	case m.chainID != n.chainID:
-		return fmt.Errorf("refusing to sign: message is for chain %q, want %q (-chainid)", m.chainID, n.chainID)
-	case m.realm != n.pqid:
-		return fmt.Errorf("refusing to sign: message names registry %q, want %q (-pqid)", m.realm, n.pqid)
-	case m.action != "rotate-new" && !bytes.Equal(m.keyID, keyHash(k.pk)):
-		return errors.New("refusing to sign: the message names another key")
-	case m.action == "rotate-new":
-		// Signed by the new key, which must be the one the payload binds.
-		if _, pk, err := splitKeyPayload(m.payload); err != nil || !bytes.Equal(pk, k.pk) {
-			return errors.New("refusing to sign: a rotate-new message is signed by the new key it names, and -key is another key")
-		}
-	}
 	h, err := chainHeight(n.remote)
 	if err != nil {
 		return fmt.Errorf("reading the chain height from %s: %v", n.remote, err)
 	}
-	if err := checkWindow(m.deadline, h); err != nil {
-		return err
-	}
-	if err := crossCheck(gnokeyReader(n), n.pqid, m); err != nil {
+	if err := signChecks(m, n, k.pk, h, gnokeyReader(n), *expectNew, *expectRevoke); err != nil {
 		return err
 	}
 	sig, err := k.sign(msg)
@@ -235,6 +216,51 @@ func cmdSign(args []string) error {
 	}
 	fmt.Println(b64.EncodeToString(sig))
 	return nil
+}
+
+// signChecks is everything sign checks before signing a message obtained
+// elsewhere: the expectation for registry actions, chain, registry, the
+// signing key, the deadline window at height h, and the registry
+// cross-check.
+func signChecks(m message, n netFlags, pk []byte, h int64, reg registryReader, expectNew, expectRevoke string) error {
+	if err := checkExpected(m, expectNew, expectRevoke); err != nil {
+		return err
+	}
+	switch {
+	case m.chainID != n.chainID:
+		return fmt.Errorf("refusing to sign: message is for chain %q, want %q (-chainid)", m.chainID, n.chainID)
+	case m.realm != n.pqid:
+		return fmt.Errorf("refusing to sign: message names registry %q, want %q (-pqid)", m.realm, n.pqid)
+	case m.action != "rotate-new" && !bytes.Equal(m.keyID, keyHash(pk)):
+		return errors.New("refusing to sign: the message names another key")
+	case m.action == "rotate-new":
+		// Signed by the new key, which must be the one the payload binds.
+		if _, newPk, err := splitKeyPayload(m.payload); err != nil || !bytes.Equal(newPk, pk) {
+			return errors.New("refusing to sign: a rotate-new message is signed by the new key it names, and -key is another key")
+		}
+	}
+	if err := checkWindow(m.deadline, h); err != nil {
+		return err
+	}
+	return crossCheck(reg, n.pqid, m)
+}
+
+// preSign is what the action commands check for each fetched message: every
+// field against the request, then the registry cross-check.
+func preSign(m message, n netFlags, w want, deadline int64, reg registryReader) error {
+	if err := m.check(n, w, deadline); err != nil {
+		return err
+	}
+	return crossCheck(reg, n.pqid, m)
+}
+
+// confirmAction asks (through ask) before a registry action unless yes is
+// set; other actions need no confirmation.
+func confirmAction(cmd, action, id string, yes bool, ask func(prompt string) error) error {
+	if !registryActions[action] || yes {
+		return nil
+	}
+	return ask(fmt.Sprintf("Sign this %s of %s? Type yes: ", cmd, id))
 }
 
 // registryActions are the pqid actions that bind a key to an identity or
@@ -442,18 +468,13 @@ func cmdAction(cmd string, args []string) error {
 			return err
 		}
 		fmt.Fprint(os.Stderr, m.describe())
-		if err := m.check(n, r.want, deadline); err != nil {
-			return err
-		}
-		if err := crossCheck(gnokeyReader(n), n.pqid, m); err != nil {
+		if err := preSign(m, n, r.want, deadline, gnokeyReader(n)); err != nil {
 			return err
 		}
 		msgs = append(msgs, fetched{msg, r.key})
 	}
-	if registryActions[reqs[0].want.action] && !n.yes {
-		if err := confirm(fmt.Sprintf("Sign this %s of %s? Type yes: ", cmd, reqs[0].want.id)); err != nil {
-			return err
-		}
+	if err := confirmAction(cmd, reqs[0].want.action, reqs[0].want.id, n.yes, confirm); err != nil {
+		return err
 	}
 	for _, f := range msgs {
 		sig, err := f.key.sign(f.msg)
@@ -498,8 +519,8 @@ func hasFlag(args []string, name string) bool {
 // check refuses a message that does not carry exactly what was asked for,
 // so a wrong or hostile node cannot obtain a signature for another chain,
 // registry, action, realm, identity, signing key, deadline, new key,
-// recipient or amount. The epoch and the nonce are the only fields taken
-// from the node unchecked: a wrong value only makes the signature useless.
+// recipient or amount. The epoch and the nonce are checked separately,
+// against the registry's read functions (crossCheck).
 func (m message) check(n netFlags, w want, deadline int64) error {
 	switch {
 	case m.chainID != n.chainID:

@@ -151,6 +151,9 @@ gomutant $S 's/if m.action == "authorize" \{\n\t\twhat = "RealmNonceOf/if false 
 gomutant $S 's/if err != nil \|\| !bytes.Equal\(keyHash\(pk\), m.keyID\) \{/if err != nil || false \&\& !bytes.Equal(keyHash(pk), m.keyID) {/' tools/pqsign "pqsign: key not checked against KeyOf"
 gomutant $S 's/if line == "\( "\+typ\+"\)" \{/if false {/' tools/pqsign "pqsign: ( string) qeval result not parsed"
 
+gomutant $S 's/(m.check\(n, w, deadline\); err != nil \{\n\t\treturn err\n\t\}\n\t)return crossCheck\(reg, n.pqid, m\)/${1}return nil/' tools/pqsign "pqsign: call, withdraw and the registry commands skip the cross-check"
+gomutant $S 's/(if err := checkWindow\(m.deadline, h\); err != nil \{\n\t\treturn err\n\t\}\n\t)return crossCheck\(reg, n.pqid, m\)/${1}return nil/' tools/pqsign "pqsign: sign skips the cross-check"
+gomutant $S 's/if !registryActions\[action\] \|\| yes \{/if true {/' tools/pqsign "pqsign: registry actions signed without confirmation"
 G=relayer/internal/guard/pow.go R=relayer/server.go F=relayer/cmd/funder/main.go
 gomutant $G 's/if !hmac.Equal\(token\[macStart:\], p.mac\(token\[:macStart\]\)\) \{/if false {/' relayer "pow: forged or foreign challenge accepted"
 gomutant $G 's/if !hmac.Equal\(token\[11:43\], h\[:\]\) \{/if false \&\& !hmac.Equal(token[11:43], h[:]) {/' relayer "pow: challenge not bound to the public key"

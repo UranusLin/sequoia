@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -324,5 +325,51 @@ func TestPow(t *testing.T) {
 	}
 	if leadingZeroBits([32]byte{0, 0x10}) != 11 || leadingZeroBits([32]byte{0x80}) != 0 {
 		t.Fatal("leadingZeroBits")
+	}
+}
+
+// TestGates: the action commands run every fetched message through preSign
+// (field checks, then the registry cross-check) and ask before a registry
+// action unless -yes; sign runs signChecks.
+func TestGates(t *testing.T) {
+	const pq = "gno.land/r/ns/pqid"
+	pk := bytes.Repeat([]byte{7}, 32)
+	pkB64 := base64.StdEncoding.EncodeToString(pk)
+	reg := fakeRegistry(map[string][]string{
+		pq + `.EpochOf("g1a")`:                      {"(0 uint64)"},
+		pq + `.RealmNonceOf("g1a", "gno.land/r/x")`: {"(5 uint64)"},
+		pq + `.KeyOf("g1a")`:                        {`("SLH-DSA-SHA2-128s" string)`, `("` + pkB64 + `" string)`},
+	})
+	n := netFlags{chainID: "dev", pqid: pq}
+	w := want{action: "authorize", caller: "gno.land/r/x", id: "g1a", keyID: keyHash(pk), payload: []byte("p")}
+	m := message{chainID: "dev", realm: pq, action: "authorize", caller: "gno.land/r/x", id: "g1a", nonce: 5,
+		keyID: keyHash(pk), deadline: 1000, payload: []byte("p")}
+	if err := preSign(m, n, w, 1000, reg); err != nil {
+		t.Fatal(err)
+	}
+	future := m
+	future.nonce = 6 // every field as asked, but a nonce the registry has not reached
+	if err := preSign(future, n, w, 1000, reg); err == nil {
+		t.Fatal("preSign accepted a future nonce")
+	}
+	if err := signChecks(future, n, pk, 900, reg, "", ""); err == nil {
+		t.Fatal("signChecks accepted a future nonce")
+	}
+	if err := signChecks(m, n, pk, 900, reg, "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	asked := 0
+	ask := func(string) error { asked++; return errors.New("not confirmed") }
+	for _, action := range []string{"bind", "register", "rotate", "revoke"} {
+		if err := confirmAction(action, action, "g1a", false, ask); err == nil {
+			t.Errorf("%s signed without confirmation", action)
+		}
+		if err := confirmAction(action, action, "g1a", true, ask); err != nil {
+			t.Errorf("%s with -yes: %v", action, err)
+		}
+	}
+	if err := confirmAction("withdraw", "authorize", "g1a", false, ask); err != nil || asked != 4 {
+		t.Fatalf("asked %d times, err %v", asked, err)
 	}
 }
