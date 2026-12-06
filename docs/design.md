@@ -234,7 +234,7 @@ A realm can keep two `Admin` values held by the same identity. A signature for o
 by the other, even at the same realm nonce. The pqconfig test does this with a second role, `operator`.
 The new admin must accept with its own signature, naming the admin it takes over from. `CancelOffer`
 names the pending identity, so it cannot cancel a later offer. The package trusts the functions it is
-given; a realm that passes anything other than the closure above and `pqid.IsActive` gets no protection.
+given; a realm that passes anything other than the closure above and `pqid.KeyStateOf` gets no protection.
 
 **First admin of `r/pqconfig`.** It is set once after deployment by `Init(firstAdmin)`. `init()` records
 the deploying account, `cur.Previous().Address()` during package initialisation. Checked on gnodev with

@@ -169,7 +169,7 @@ gomutant $F 's/err != nil \|\| st != "active" \{/err != nil || false \&\& st != 
 
 W=web/src/flows/signedCall.ts
 tsmutant $W 's/  if \(!bad.length\) bad.push\(...\(await crossCheck\(client, realms, message\)\)\);\n//' src/flows/signedCall.test.ts "web: no registry cross-check before signing"
-tsmutant $W 's/if \(m.nonce !== nonce\) bad.push/if (m.nonce !== nonce \&\& false) bad.push/' src/flows/signedCall.test.ts "web: nonce taken from the node unchecked"
+tsmutant $W 's/if \(m.nonce !== nonce\)\n(\s*)bad.push/if (m.nonce !== nonce \&\& false)\n$1bad.push/' src/flows/signedCall.test.ts "web: nonce taken from the node unchecked"
 tsmutant $W 's/if \(m.epoch !== epoch\) bad.push/if (m.epoch !== epoch \&\& false) bad.push/' src/flows/signedCall.test.ts "web: epoch taken from the node unchecked"
 tsmutant $W 's/if \(st !== .none.\) bad.push/if (st !== "none" \&\& false) bad.push/' src/flows/signedCall.test.ts "web: register signed for an existing identity"
 tsmutant web/src/flows/reverify.ts 's/if \(keyId\(pk\) !== row.key\) bad.push/if (keyId(pk) !== row.key \&\& false) bad.push/' src/flows/reverify.test.ts "web: re-verify accepts a key the post does not name"
