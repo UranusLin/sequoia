@@ -147,7 +147,7 @@ gomutant $F 's/if err := l.saveLocked\(\); err != nil \{\n\t\tdelete/if err := e
 gomutant $F 's/if _, ok := l.st.Funded\[id\]; ok \{/if _, ok := l.st.Funded[id]; false \&\& ok {/; s/if f, ok := s.ledger.Get\(req.ID\); ok \{/if f, ok := s.ledger.Get(req.ID); false \&\& ok {/' relayer "funder: an identity funded twice"
 gomutant $F 's/if l.st.Today >= maxPerDay \{/if false {/' relayer "funder: no daily cap"
 gomutant $F 's/if f.Status == "pending" \{/if false \&\& f.Status == "pending" {/' relayer "funder: a deposit pending at a crash can be paid again"
-gomutant $F 's/err != nil \|\| st != "active" \{/err != nil {/' relayer "funder: inactive identity funded"
+gomutant $F 's/err != nil \|\| st != "active" \{/err != nil || false \&\& st != "active" {/' relayer "funder: inactive identity funded"
 
 rm -f "$OUT"
 git status --short -- r p
