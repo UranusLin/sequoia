@@ -48,6 +48,23 @@ gomutant() {
 	git checkout -q -- "$1"
 }
 
+# tsmutant FILE PERL-EXPR TEST-FILE LABEL: the same, with vitest in web/ on one test file.
+tsmutant() {
+	if ! git diff --quiet -- "$1"; then echo "dirty: $1" >&2; exit 2; fi
+	perl -0pi -e "$2" "$1"
+	if git diff --quiet -- "$1"; then
+		echo "NOT APPLIED  $4"; bad=1; return
+	fi
+	if (cd web && npx vitest run "$3" >"$OUT" 2>&1); then
+		echo "SURVIVED     $4"; bad=1
+	elif grep -q -E "Transform failed|SyntaxError|Failed to load|failed to resolve import" "$OUT"; then
+		echo "BUILD ERROR  $4"; bad=1
+	else
+		echo "killed       $4"
+	fi
+	git checkout -q -- "$1"
+}
+
 P=r/pqid/pqid.gno M=r/pqid/message.gno
 mutant $M 's/deadline < h \{/false \&\& deadline < h {/' ./r/pqid "pqid: expired deadline accepted"
 mutant $M 's/b = appendU64\(b, uint64\(deadline\)\)\n//' ./r/pqid "pqid: deadline not signed"
@@ -149,6 +166,14 @@ gomutant $F 's/if _, ok := l.st.Funded\[id\]; ok \{/if _, ok := l.st.Funded[id];
 gomutant $F 's/if l.st.Today >= maxPerDay \{/if false {/' relayer "funder: no daily cap"
 gomutant $F 's/if f.Status == "pending" \{/if false \&\& f.Status == "pending" {/' relayer "funder: a deposit pending at a crash can be paid again"
 gomutant $F 's/err != nil \|\| st != "active" \{/err != nil || false \&\& st != "active" {/' relayer "funder: inactive identity funded"
+
+W=web/src/flows/signedCall.ts
+tsmutant $W 's/  if \(!bad.length\) bad.push\(...\(await crossCheck\(client, realms, message\)\)\);\n//' src/flows/signedCall.test.ts "web: no registry cross-check before signing"
+tsmutant $W 's/if \(m.nonce !== nonce\) bad.push/if (m.nonce !== nonce \&\& false) bad.push/' src/flows/signedCall.test.ts "web: nonce taken from the node unchecked"
+tsmutant $W 's/if \(m.epoch !== epoch\) bad.push/if (m.epoch !== epoch \&\& false) bad.push/' src/flows/signedCall.test.ts "web: epoch taken from the node unchecked"
+tsmutant $W 's/if \(st !== .none.\) bad.push/if (st !== "none" \&\& false) bad.push/' src/flows/signedCall.test.ts "web: register signed for an existing identity"
+tsmutant web/src/flows/reverify.ts 's/if \(keyId\(pk\) !== row.key\) bad.push/if (keyId(pk) !== row.key \&\& false) bad.push/' src/flows/reverify.test.ts "web: re-verify accepts a key the post does not name"
+tsmutant web/src/lib/ids.ts 's/id.slice\(0, 13\)\}...\$\{id.slice\(-6\)\}/id.slice(0, 10)}...\${id.slice(-4)}/' src/lib/message.test.ts "web: short (7+4 hex) ID abbreviation"
 
 rm -f "$OUT"
 git status --short -- r p

@@ -2,7 +2,7 @@
 
 Sequoia gives Gno.land realms a post-quantum authority they can require: an SLH-DSA (FIPS 205) key held by
 a *pqid identity*, with signatures verified on chain in pure Gno. This document describes the code in this
-repository after the changes that followed the second review round (see "Review history" at the end).
+repository after the changes that followed the third review round (see "Review history" at the end).
 Measured numbers are in the README and [e2e-gnodev.md](e2e-gnodev.md). The exact bytes of every signed
 message are in [message-format.md](message-format.md). Nothing here is audited.
 
@@ -35,14 +35,15 @@ outlive that break needs a second authority that is not an account key.
 | `p/pqadmin` + `r/pqconfig` | realm admin behind an identity, with a two-step handover |
 | `r/pqcouncil` | M-of-N approval of text resolutions |
 | `tools/pqsign` | key files, fetches the bytes to sign, checks them, signs, submits with gnokey |
-| `relayer/` | HTTP service that submits allowlisted pre-signed calls and pays their gas ([relayer.md](relayer.md)) |
+| `relayer/` | HTTP service that submits allowlisted pre-signed calls and pays their gas, and `relayer/cmd/funder`, the demo funder ([relayer.md](relayer.md)) |
 
 Every application realm has the same shape: **build the payload → `pqid.Authorize(...)` → act.**
 
 ## Identities (`r/pqid`)
 
 An identity has a string ID, one current key (parameter set + 32-byte public key), an epoch (its number of
-rotations), a registry counter, one nonce per calling realm, and a status (active or revoked).
+rotations), every earlier key with the height it became active (one per epoch), a registry counter, one
+nonce per calling realm, and a status (active or revoked).
 
 - **Address-bound**: the ID is a bech32 address. `Bind(paramSet, pk, deadline, sig)` must be a direct
   user call by that address's master key (not a realm, not a session key), and `sig` is the new key's
@@ -66,8 +67,19 @@ now keeps all 256, so no truncation sits below the hash's own strength.
 - `Authorize(id, deadline, payload, sig) (nonce, keyID)`: callable only by non-ephemeral realms. It checks
   the current key's signature over `payload` for the calling realm (`cur.Previous().PkgPath()`, never an
   argument), in the identity's current epoch, at that realm's next nonce for the identity, within the
-  deadline window. It then increments that nonce, emits an event and returns. On any failure it panics, so
-  the caller's transaction reverts.
+  deadline window. It then increments that nonce, emits an event (`PQAuthorize`: ID, realm, key ID, nonce,
+  epoch, deadline) and returns the nonce, the epoch and the key ID it verified. On any failure it panics,
+  so the caller's transaction reverts.
+
+**Re-verifying later.** A realm that keeps `(nonce, epoch, keyID)` and the deadline with its record lets
+anyone re-verify the record after the fact, from the signature in the transaction:
+`pqid.AuthorizedMessage(realm, id, epoch, nonce, deadline, payload)` rebuilds the signed bytes, with the key
+of that epoch from the key history (`pqid.KeyAt`). `r/pqboard` (`PostMessage(n)`) and `r/pqnotary`
+(`AttestationMessage(n)`) do this, so clients need no encoder of their own. Signatures are not stored on
+chain: 7,856 bytes each, against 8 + 8 + 8 bytes of fields. The history costs one entry per rotation (the
+outgoing key: parameter set, 32-byte key, height, in a per-identity tree created at the first rotation);
+the measured storage per rotation is in [e2e-gnodev.md](e2e-gnodev.md). `Register` and `Bind` store no
+history entry: the current key is in the record.
 
 ### Signed message (context string `pqid/v3`)
 
@@ -120,10 +132,17 @@ check that the two produce the same bytes. pqsign derives the standalone ID a th
 against the generator.
 
 **Render** lists identities 20 per page (no size parameter) and has a page per identity: the full ID,
-kind, key ID, parameter set, epoch, registry nonce, next nonce per realm (first 50), status, recent
-activity. Both pages state that losing the key or revoking is irreversible. Tables in every realm show
-IDs abbreviated by `pqid.ShortID` (first 10 and last 4 characters) and link to the full ID; two IDs can
-share an abbreviation, so the link is what identifies the identity.
+kind, key ID, parameter set, epoch, the height the current key became active, registry nonce, next nonce
+per realm (first 50), status, earlier keys (latest 50), recent activity. Both pages state that losing the
+key or revoking is irreversible. The recent-activity logs (pqid, pqvault) are rings of 30 cells written
+in place, so a call rewrites one cell, not the whole log.
+
+**IDs on pages.** `pqid.ShortID` abbreviates an ID to its first 13 and last 6 characters (`pq1` and 10 hex
+digits, then 6: 64 bits of a standalone ID; it was 7 + 4 hex, 44 bits). Anyone can generate keys until an
+abbreviation matches another's, so abbreviations appear only in dense lists that link to the full ID (pqid's
+identity list and activity, the board, the notary). Where value or authority is at stake the full ID is
+shown: vault balances and withdrawal history, pqconfig's admin and pending admin, council members and
+proposers. The website follows the same rule.
 
 ## Application realms
 
@@ -186,10 +205,10 @@ verified in two ways:
 - **On gnodev** (e2e step 14): after the handover, the old admin's signature is refused in a block.
 
 The closure captures `cur`, so it must not be stored: persisting a realm value panics at finalize. The
-package also needs to know whether an identity is active, and takes that the same way: `pqid.IsActive` is
-passed in as an `IsActiveFunc` on each call that needs it (`New`, `Offer`). Neither function is ever
-stored. `New` refuses a first admin that is not an active identity, and `Offer` refuses to offer the role
-to one.
+package also needs an identity's state, and takes that the same way: `pqid.KeyStateOf` is passed in as a
+`KeyStateFunc` on each call that needs it (`New`, `Offer`, `Accept`). Neither function is ever stored.
+`New` refuses a first admin that is not an active identity, `Offer` refuses to offer the role to one, and
+`Accept` uses it as described below.
 
 Every `Admin` has a role name, fixed by `New` (1-32 characters of `a-z`, `0-9`, `-`, so it cannot contain
 `|`). Every payload names it:
@@ -198,8 +217,18 @@ Every `Admin` has a role name, fixed by `New` (1-32 characters of `a-z`, `0-9`, 
 |---|---|---|
 | `Authorize` | `admin\|<role>\|<action>` | the admin |
 | `Offer` | `admin-offer\|<role>\|<newID>` | the admin |
-| `CancelOffer` | `admin-cancel\|<role>\|<pending ID>` | the admin |
-| `Accept` | `admin-accept\|<role>\|<fromID>` | the offered identity |
+| `CancelOffer` | `admin-cancel\|<role>\|<pending ID>\|<offer>` | the admin |
+| `Accept` | `admin-accept\|<role>\|<fromID>\|<offer>` | the offered identity |
+
+**Offers are bound to the key that made them.** `Offer` records the offering admin's ID, the epoch and key
+ID that `pqid.Authorize` verified (its return values, not a second read), a sequence number (`<offer>`, 1 for
+the first offer of this `Admin`, never reused) and an expiry `OfferWindow` = 28,800 blocks ahead. `Accept`
+is refused if the offer has expired, or if the offering admin is no longer active or has another epoch or
+key ID than recorded; `pqid.KeyStateOf(id) (active, epoch, keyID)` is passed in for that, like the
+authorise closure, and never stored. Case: an attacker with admin A's stolen key offers the role to B; A's
+owner rotates the key; B's acceptance, even pre-signed, is refused, and B would need a new offer signed by
+A's new key. Because the acceptance names the sequence number, an acceptance pre-signed for one offer cannot
+complete a later offer to the same identity after a cancel, even at the same pqid nonce.
 
 A realm can keep two `Admin` values held by the same identity. A signature for one role is then refused
 by the other, even at the same realm nonce. The pqconfig test does this with a second role, `operator`.
@@ -224,14 +253,44 @@ most 140 bytes. So neither markdown nor HTML can be injected, not even by the ad
 ## Signer (`tools/pqsign`)
 
 `keygen`, `pubkey`, `bind`, `register`, `rotate` (both signatures), `revoke`, `withdraw`, a generic `call`,
-and `sign`. `call` fetches the message from the called realm's Digest helper, with `{id}` and `{deadline}`
-filled in. It signs only if chain, registry, action, caller realm, identity, the key ID (that of the key
-it signs with, or the outgoing key for `rotate-new`), deadline and the **exact** payload (`-payload`,
-required) match the request. A wrong or hostile node can therefore get a signature for nothing else. The
-epoch and the nonce are taken from the node unchecked; a wrong value only makes the signature useless.
-The deadline is `-deadline`, or the node's height plus `-ttl` (default 100). Either way pqsign refuses one
-more than 28,800 blocks above the node's height. `sign -msg` checks the key ID and the window too (it
-reads the height from `-remote`) and checks nothing else.
+`sign`, `pow` (solves a relayer or funder challenge) and `verify`. `call` fetches the message from the
+called realm's Digest helper, with `{id}` and `{deadline}` filled in. Every command prints every field in
+full, including, for `bind`, `register`, `rotate` and `rotate-new`, the parameter set, the public key
+(base64) and the SHA-256 of the key being bound. It signs only if chain, registry, action, caller realm,
+identity, the key ID (that of the key it signs with, or the outgoing key for `rotate-new`), deadline and the
+**exact** payload (`-payload`, required) match the request, and if the epoch, nonce and key agree with the
+registry's read functions (`EpochOf`, `NonceOf` or `RealmNonceOf`, `KeyOf`; for `bind` and `register`,
+epoch 0, nonce 0 and an unused ID). The cross-check stops a node that lies only in the Digest helper, for
+example with a future nonce, which would make a signature that becomes usable later. It is the same node,
+so one that lies in every answer is not caught; the deadline is the real bound: `-deadline`, or the node's
+height plus `-ttl` (default 100 blocks, about 5 minutes at 3 s), never more than 28,800 blocks ahead.
+
+`bind`, `register`, `rotate` and `revoke` ask for confirmation on the terminal (not stdin, which carries
+gnokey's password in scripts); `-yes` skips it. `sign -msg` shows every field and checks chain, registry,
+key, window and the registry cross-check. It refuses `bind`, `register`, `rotate` and `rotate-new` unless
+`-expect-new-key` names the full SHA-256 (64 hex digits, not the 16-digit key ID, which can be ground) of
+the key being bound, and `revoke` unless `-expect-revoke` names the identity. So a phisher's "please sign
+this" for a rotation to their own key fails unless the victim types that key's hash.
+
+## Relayer, proof of work and the demo funder
+
+The relayer (`relayer/`, [relayer.md](relayer.md)) pays for strangers' signed calls. `Register` is free
+for the caller and permissionless (keys can be made offline), so it carries a proof of work: the relayer
+issues a stateless challenge (HMAC-signed, with action, SHA-256 of the public key to register, difficulty
+and expiry; random key per process), the client finds a nonce such that SHA-256(challenge || u64be(nonce))
+starts with 21 zero bits by default (about 2.1 million hashes on average, a few seconds in a browser), and
+each challenge is accepted once within its two-minute life (bounded replay set). It is checked before any
+budget is held or any node work is done. Registrations also have their own share of the daily budget
+(30 % of gas and ugnot by default), so they cannot use up what posts and attestations need. The daily
+counters are kept in a state file across restarts. No browser origin may call it unless listed.
+
+This raises the cost of each free registration; it does not stop an attacker with more CPU, who still
+spends the register share of the budget each day, after which registrations wait for 00:00 UTC.
+
+The demo funder (`relayer/cmd/funder`) makes the one call the relayer cannot (a `Deposit` carries coins):
+one fixed deposit per `pq1` identity ever, a total cap and a daily cap, all persisted (the identity is
+written to the state file before the deposit is broadcast, and an unknown outcome counts as funded), the
+same kind of proof of work bound to the identity, rate limits, a CORS allowlist and its own key.
 
 ## Approaches considered (round one)
 
@@ -247,13 +306,16 @@ primitive is general, not built around one vault.
 
 ## Risks and limits
 
-See the README's "Limits and open risks". In short: no audit; sybil identities are limited only by gas;
-lost or revoked keys strand funds and admin roles for good, and can leave a council unable to pass
-anything; nonces within one realm are sequential; nothing has been tested on a public network.
+See the README's "Limits and open risks". In short: no audit; sybil identities are limited only by gas
+(and, through the relayer, by proof of work and its register budget); lost or revoked keys strand funds
+and admin roles for good, and can leave a council unable to pass anything; nonces within one realm are
+sequential; a node that lies consistently can still get a signature for a wrong nonce, bounded by the
+deadline; nothing has been tested on a public network.
 
 ## Review history
 
-Two independent reviews have read the code. Neither reported a finding above medium severity.
+Three independent reviews have read the code. The first two reported nothing above medium severity; the
+third confirmed two issues (below) and listed integration findings from building the website.
 
 **First review** (after round one: address-bound identities, the vault and pqsign). Its findings were
 rated low or medium. The changes that followed:
@@ -278,3 +340,19 @@ Round two then added `r/pqnotary`, `r/pqboard`, `p/pqadmin` with `r/pqconfig`, `
 | Standalone IDs kept 160 bits of the hash. | Full 256 bits (`pq1` + 64 hex); validation in pqid, pqsign and the relayer; abbreviated in tables. | `TestEncodeMessage`, `TestIDKinds` (r/pqid); pqsign `TestStandaloneID`; relayer `TestAllowlistRefuses` |
 
 Each new check has a mutant in `tools/mutants.sh` that a test kills.
+
+**Third review** (after round three, with the website). Two confirmed issues, three hardening items, and
+findings from wiring the website to the chain. The changes that followed:
+
+| finding | change | test (mutant in `tools/mutants.sh`) |
+|---|---|---|
+| **Confirmed:** a pending admin offer survived the offerer's rotation or revocation: with admin A's stolen key an attacker offers the role to B; the owner rotates A; B could still accept. | An offer records the offering admin, the epoch and key ID pqid verified, a sequence number and an expiry (28,800 blocks). `Accept` is refused once the admin is inactive, has another epoch or key, or the offer expired; accept and cancel sign the sequence number. `pqid.KeyStateOf` is injected (never stored). | `TestAdmin` (p/pqadmin, fake registry); `TestOfferBoundToKey` (r/pqconfig, real fixtures: rotate-then-accept, expired, revoke-then-accept, accept for offer 1 refused on offer 2 in `TestAdminThroughP`); e2e step 14b (refused in a block) |
+| **Confirmed:** `pqsign` showed a rotation's new key as "53 bytes", so a victim could be talked into signing a rotation to an attacker's key. | Every field in full, the bound key as parameter set, base64 and SHA-256; `sign` refuses registry actions without `-expect-new-key <full SHA-256>` / `-expect-revoke <ID>`; the dedicated commands ask on the terminal (`-yes` for scripts). The website shows the key being bound before and while registering. | `TestDescribeShowsEverything`, `TestSignNeedsExpectation` (pqsign); live e2e (`key-bound` shown); e2e step 2b |
+| A node could return a future nonce in a Digest helper, making a signature usable only later. | `pqsign` and the website compare epoch, nonce and key with `EpochOf`, `NonceOf`/`RealmNonceOf`, `KeyOf` (bind/register: 0, 0, unused ID). Same node, so a consistently lying node is not caught; short deadlines are the protection (pqsign 100 blocks, website 40). | `TestCrossCheck` (pqsign); `signedCall.test.ts` (web) |
+| Abbreviated IDs (7+4 hex) can be ground to look alike. | `ShortID` is 13+6 characters (10+6 hex); full IDs for vault balances and history, admin and pending admin, council members; abbreviations only in dense lists that link to the full ID; same on the website. | `TestIDKinds`, vault, council and pqconfig Render tests |
+| The relayer's budget could be drained by free registrations. | Proof of work for `Register` (stateless HMAC challenge bound to the key, 21 bits, single use), a register sub-budget, budget counters in a state file. | `TestPoW`, `TestRegisterNeedsPoW`, `TestRegisterSubBudget`, `TestBudgetPersist`; relayer e2e step 2 and 10b |
+| Posts and attestations could not be re-verified later: no nonce, epoch or deadline stored, and `KeyOf` gave only the current key. | `Authorize` returns and emits `(nonce, epoch, keyID)`; board and notary store them with the deadline; pqid keeps every earlier key (`KeyAt`); `AuthorizedMessage`, `PostMessage`, `AttestationMessage` rebuild the signed bytes; the website re-verifies through them. | `TestRotateBack` (history, rebuilt bytes verify a held signature), `TestPost`, `TestAttest`; e2e step 16b (a post re-verified after its author rotated); `reverify.test.ts` |
+| `Register` gas rose from about 51 M to 56.5 M in one browser session. | Measured with `tools/gas-growth.sh`: pqid's 30-entry activity slice was rewritten on every call (about 150 k gas per entry, 4.4 M at 30); now a ring of cells written in place, made in `init`. The rest is AVL depth (logarithmic). | `TestEventRing`; [e2e-gnodev.md](e2e-gnodev.md#gas-growth) |
+| `qeval` prints an unset string as `( string)`. | Parsed by pqsign, the funder and the website. | `TestQevalParsing` (pqsign), `TestQEvalString` (relayer), `evalString` test (web) |
+| The demo funder (`funder.mjs`) was not safe on a public network; the relayer's budget reset on restart; CORS defaults listed localhost origins. | Go funder (`relayer/cmd/funder`): once per identity ever (persisted before broadcast), total and daily caps, proof of work, rate limits, CORS allowlist, own key; Dockerfile targets and `compose.yml`. Relayer budget in a state file; no CORS origin by default (`tools/dev-stack.sh` lists the site's). | funder `TestFundOnceEver`, `TestFundCaps`, `TestFundRefusals`, `TestPendingAtCrash`; relayer `TestStrictDefaults`; relayer e2e step 4b |
+

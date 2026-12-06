@@ -3,7 +3,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import fixtures from '../fixtures/realm-fixtures.json';
 import { fromB64, utf8 } from './bytes';
 import { checkMessage, keyPayload, parseMessage } from './message';
-import { standaloneId, keyId } from './ids';
+import { standaloneId, keyId, shortId, shortenId } from './ids';
 
 const k4 = fixtures.keys.k4;
 
@@ -113,5 +113,10 @@ describe('ids', () => {
     for (const k of Object.values(fixtures.keys)) expect(standaloneId(k.param, fromB64(k.pk))).toBe(k.id);
   });
   it('key ID is 16 hex digits', () => expect(keyId(fromB64(k4.pk))).toMatch(/^[0-9a-f]{16}$/));
+  it('abbreviates IDs as pqid.ShortID: 13 + 6 characters (10 + 6 hex digits)', () => {
+    expect(shortId(k4.id)).toBe(`${k4.id.slice(0, 13)}...${k4.id.slice(-6)}`);
+    expect(shortenId(k4.id)).toBe(`${k4.id.slice(0, 13)}…${k4.id.slice(-6)}`);
+    expect(shortId('g1short')).toBe('g1short');
+  });
   it('standalone IDs are pq1 + 64 hex digits (pqid v3)', () => expect(k4.id).toMatch(/^pq1[0-9a-f]{64}$/));
 });

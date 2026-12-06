@@ -1,12 +1,18 @@
 # Signed message format (pqid v3)
 
 Every post-quantum signature in Sequoia is an SLH-DSA (FIPS 205) signature over one message built by
-`r/pqid` (`encodeMessage` in `r/pqid/message.gno`). This page gives the exact bytes for every action, as
-changed after the second review round. A second, independent implementation is in `tools/fixturegen`. The realm tests
-check that both produce the same bytes. `tools/pqsign` parses the format and checks it before signing.
+`r/pqid` (`encodeMessage` in `r/pqid/message.gno`). This page gives the exact bytes for every action. The
+format itself is unchanged since the second review round; the third changed the `p/pqadmin` payloads (offer
+sequence numbers) and added the rebuild helpers below. A second, independent implementation is in
+`tools/fixturegen`. The realm tests check that both produce the same bytes. `tools/pqsign` and the website
+parse the format and check it before signing.
 
 Clients do not build these bytes themselves. They ask the realm's `Digest…` helper with `vm/qeval`. The
-helper returns the message in base64, with the identity's current epoch, key and nonce filled in.
+helper returns the message in base64, with the identity's current epoch, key and nonce filled in. Before
+signing, `tools/pqsign` and the website compare the epoch, nonce and key in those bytes with the registry's
+read functions (`EpochOf`, `NonceOf` or `RealmNonceOf`, `KeyOf`; for `bind` and `register`: epoch 0, nonce 0
+and `Status` = `none`). That catches a node that lies in the Digest helper only, not one that lies in every
+answer; the deadline bounds what a signature obtained that way can do.
 
 ## Signature
 
@@ -82,11 +88,32 @@ the text below. Free text is always the last field, so a `|` inside it cannot sh
 | `r/pqcouncil` | `Approve` | `approve\|<council>\|<proposal>\|<text>` |
 | `p/pqadmin` (in `r/pqconfig`) | `SetMessage` | `admin\|<role>\|set-message\|<message>` |
 | `p/pqadmin` | `OfferAdmin` | `admin-offer\|<role>\|<new admin ID>` |
-| `p/pqadmin` | `CancelOffer` | `admin-cancel\|<role>\|<pending ID>` |
-| `p/pqadmin` | `AcceptAdmin` | `admin-accept\|<role>\|<current admin ID>`, signed by the pending admin |
+| `p/pqadmin` | `CancelOffer` | `admin-cancel\|<role>\|<pending ID>\|<offer>` |
+| `p/pqadmin` | `AcceptAdmin` | `admin-accept\|<role>\|<current admin ID>\|<offer>`, signed by the pending admin |
 
 `<role>` is set when the realm creates its `pqadmin.Admin`. It is 1-32 characters of `a-z`, `0-9` and
-`-`, so it cannot contain `|`. In `r/pqconfig` it is `config`. Numbers are decimal without leading zeros.
+`-`, so it cannot contain `|`. In `r/pqconfig` it is `config`. `<offer>` is the offer's sequence number:
+1 for the first offer an `Admin` makes, never reused, also across cancels (`pqconfig.PendingOffer()` shows
+it). Numbers are decimal without leading zeros.
+
+An offer also records, outside the signed bytes, the epoch and key ID that `pqid.Authorize` verified for
+it and an expiry `pqadmin.OfferWindow` = 28,800 blocks after the offer's height. `AcceptAdmin` is refused
+once the offering admin is no longer active, has another epoch or key, or the offer has expired.
+
+## Rebuilding a past message
+
+A realm can keep what `Authorize` returns, `(nonce, epoch, keyID)`, with the deadline and its payload
+fields, instead of the 7,856-byte signature. The signature stays in the transaction, in its block. Then:
+
+| function | returns |
+|---|---|
+| `pqid.KeyAt(id, epoch)` | `(paramSet, pkB64, since)`: the key `id` held at `epoch` and the height it became active; `"", "", 0` for an unknown ID or a future epoch. Every key ever held is kept. |
+| `pqid.AuthorizedMessage(realm, id, epoch, nonce, deadline, payload)` | the base64 `authorize` message above, with the key ID of `KeyAt(id, epoch)` and the current chain ID. It checks no deadline and does not say that such an authorisation happened. |
+| `pqboard.PostMessage(n)` | `AuthorizedMessage` for post `n` (0 for the first), payload `post\|<text>` |
+| `pqnotary.AttestationMessage(n)` | `AuthorizedMessage` for attestation `n`, payload `attest\|<hash>\|<note>` |
+
+`pqid.Authorize` also emits them: event `PQAuthorize` with `id`, `realm`, `key`, `nonce`, `epoch` and
+`deadline`. The post and attestation numbers are in the last column of the realms' Render tables.
 
 ## Worked example
 
