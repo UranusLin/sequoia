@@ -177,7 +177,7 @@ fixtures.
 
 ## What the tests show
 
-25 Gno tests in four packages, plus 2 Go tests for pqsign. Realm test signatures are real: `tools/fixturegen`
+25 Gno tests in four packages, plus 3 Go tests for pqsign (message parsing, payload checks, shell quoting). Realm test signatures are real: `tools/fixturegen`
 makes them with CIRCL from deterministic keys (Gno cannot sign), and regenerating them gives identical
 files.
 
