@@ -22,7 +22,7 @@ MNEMONIC="source bonus chronic canvas draft south burst lottery vacant surface s
 # Wait for a few blocks: an addpkg sent while the lazy genesis is still
 # settling was refused as "unauthorized" once.
 for _ in $(seq 1 180); do
-	h=$(curl -sf "http://$RPC/status" | sed -n 's/.*"latest_block_height": *"\([0-9]*\)".*/\1/p')
+	h=$( (curl -sf "http://$RPC/status" || true) | sed -n 's/.*"latest_block_height": *"\([0-9]*\)".*/\1/p')
 	[ -n "$h" ] && [ "$h" -ge 3 ] && break
 	sleep 1
 done

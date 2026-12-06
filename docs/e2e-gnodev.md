@@ -86,8 +86,11 @@ Deadlines are the current height + 100 unless stated.
 Steps 8 and 12c are the two-signature rotate: two SLH-DSA verifications in one transaction, 94-95 M gas.
 The other successful signed calls each do one verification, at 49 M to 58 M.
 
-Step 9: the message for sam now names s2's key (the key ID field), so pqsign will not sign it with s1. A
-signature by a replaced key is refused on chain in step 12c and in the pqid tests.
+Step 9: the message for sam now names s2's key (the key ID field), so pqsign will not sign it with s1.
+In earlier runs this step sent the s1 signature and showed it refused in a block. This run has no
+on-chain case of a replaced key's signature; `TestAddressIdentity`, `TestStandalone` (r/pqid) and
+`TestVault` (r/pqvault) cover it. Step 12c is a different case: there the key is current again and the
+epoch is stale.
 
 Step 12 shows per-realm nonces on chain. The owner signed a board post at board nonce 0, then used the
 vault, which moved only the vault nonce. The held-back post still went through.
@@ -119,7 +122,8 @@ Step 16 loads the Render pages. sam's pqid page shows the full 67-character ID, 
 five authorizations, and next nonces per realm: pqboard 1, pqconfig 1, pqnotary 1, pqvault 2. Tables show
 IDs abbreviated (`pq13404a36...8e96`) and link to the full ID. The vault page shows sam's balance of
 1500000ugnot and each withdrawal with the key ID that authorised it. pqconfig shows sam as admin, no
-pending offer, and the message.
+pending offer, and the message. The board page shows three posts as plain text, newest first, the
+newest being tia's post re-signed at epoch 2.
 
 **sam never sent a transaction.** Its identity was registered, funded, used and rotated entirely through
 the relayer.
@@ -134,7 +138,7 @@ instead. That binary was built from `~/.gno/src` at tag v1.8.1 (commit `296f29a`
 its own example transactions (`PubKey does not match Signer address g1manfred…`). The key is the lazy
 genesis's premined `test1`, imported into a scratch keybase. Two fresh nodes were used, one per mode. The
 packages were at commit `2709afd`. On the first attempt the first `addpkg` was refused as
-`unauthorized` while the node was still settling; the script now waits for height 3.
+`unauthorized` while the node was still settling; the script now waits for height 3 before sending.
 
 | package | with test files (as `addpkg -pkgdir` uploads the directory) | without `*_test.gno` | storage delta (both) | storage fee |
 |---|---|---|---|---|
@@ -150,4 +154,8 @@ packages were at commit `2709afd`. On the first attempt the first `addpkg` was r
 The storage delta was the same with and without test files. The gas difference is the cost of the
 uploaded test files, mostly the signed fixtures. Storage fees are at this node's default price. All
 packages deployed with OK at the namespace `slhgno`; the lazy node does not enforce namespace ownership.
-The deployer of `r/pqconfig` on that node is `test1`, the only account that may call its `Init`.
+On a third fresh node after `-notests` deploys, `pqconfig.Deployer()` returned `test1`'s address. `Init`
+sent by another funded account failed in its block (`pqconfig: only the deploying account may call Init,
+directly`, 1,572,242 gas). After `test1` bound a key with `pqsign bind`, `Init(<test1>)` from `test1`
+succeeded (5,322,090 gas), and `Admin()` returned `test1`. So the deployer is recorded through a real
+`addpkg` too, not only by gnodev's genesis load.

@@ -243,15 +243,15 @@ One run on 2026-12-07 at commit `2709afd`, Gno v1.8.1, 128s keys, full log in
 | 4b | `pqvault.Withdraw(<visitor>, <fresh address>, 750000, …)` | 200; vault balance 2000000 → 1250000, recipient `""` → `750000ugnot` | 56,490,764 | 1,366,000 |
 | 4c | `pqid.Register` of a second visitor | 200 | 50,352,821 | 1,518,800 |
 | 4c | (funder, gnokey) `pqcouncil.NewCouncil("<visitor 1>,<visitor 2>", 2)` | OK, council 0 | 7,214,605 | - |
-| 4c | `pqcouncil.Propose(0, <visitor 1>, "Fund the relayer for another month", …)` | 200, proposal 0, `1 of 2, open` | 58,344,764 | 1,912,300 |
-| 4c | `pqcouncil.Approve(0, 0, <visitor 2>, …)` | 200; proposal page: `confirmed` council, passed | 56,021,556 | 1,609,000 |
+| 4c | `pqcouncil.Propose(0, <visitor 1>, "Fund the relayer for another month", …)` | 200, proposal 0 | 58,344,764 | 1,912,300 |
+| 4c | `pqcouncil.Approve(0, 0, <visitor 2>, …)` | 200; the proposal page's title then read `# Proposal 0 (council [0](…), confirmed)` | 56,021,556 | 1,609,000 |
 | 5 | `pqvault.Deposit` | 403 not on the allowlist | - | 0 |
 | 5 | body with a `"send"` field | 400 unknown field | - | 0 |
 | 6 | 70,067-byte body | 413 | - | 0 |
 | 7 | `Attest` with a valid signature over another note, simulation **on** | 422 `pqid: invalid signature for gno.land/r/slhgno/pqnotary`, `broadcast: false`; balance and sequence unchanged (sequence 7 before and after) | 50,955,547 (simulated) | **0** |
 | 8 | the same request, simulation **off** | 422, same message, in block 21; sequence 7 → 8 | 50,955,547 | **1,000,000** |
 | 8b | a board post, then a second one right away | 200; then 422 `pqboard: cooldown; pq15a46…4cab may post again at height 33` (simulation) | 55,881,575; 2,978,424 (simulated) | 1,379,200; 0 |
-| 9 | the next request from the same IP | 429, `Retry-After: 57` | - | 0 |
+| 9 | cheap requests from the same IP until refused | the first 403 (not on the allowlist), the second 429 with `Retry-After: 57` | - | 0 |
 
 The fee is flat (1,000,000 ugnot per transaction whatever the gas). The rest of "paid" is the storage
 deposit for the realm state the call created, at 100 ugnot per byte on gnodev: 4,449 B for the first
