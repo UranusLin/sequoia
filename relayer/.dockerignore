@@ -1,7 +1,10 @@
 .env
 *.env
 relayer
+funder
+*.json
 Dockerfile
+compose.yml
 .dockerignore
 .gitignore
 *_test.go

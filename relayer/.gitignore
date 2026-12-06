@@ -1,2 +1,6 @@
 .env
+*.env
 /relayer
+/funder
+relayer-budget.json
+funder-state.json

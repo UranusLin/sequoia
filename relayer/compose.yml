@@ -1,0 +1,33 @@
+# Relayer and demo funder for a public testnet. Each reads its key from its
+# own env file (relayer.env, funder.env: copy .env.example and
+# funder.env.example; never commit them), and keeps its state in a named
+# volume. Put your own TLS reverse proxy in front and list the site's
+# exact origin in RELAYER_ALLOWED_ORIGINS and FUNDER_ALLOWED_ORIGINS.
+#
+#   docker compose -f relayer/compose.yml up -d --build
+services:
+  relayer:
+    build: { context: ., target: relayer }
+    env_file: ./relayer.env
+    environment:
+      RELAYER_LISTEN: 0.0.0.0:8090
+      RELAYER_STATE_FILE: /data/relayer-budget.json
+      RELAYER_TRUST_PROXY: "true" # only behind your own reverse proxy
+    ports: ["127.0.0.1:8090:8090"]
+    volumes: ["relayer-data:/data"]
+    read_only: true
+    restart: unless-stopped
+  funder:
+    build: { context: ., target: funder }
+    env_file: ./funder.env
+    environment:
+      FUNDER_LISTEN: 0.0.0.0:8091
+      FUNDER_STATE_FILE: /data/funder-state.json
+      FUNDER_TRUST_PROXY: "true"
+    ports: ["127.0.0.1:8091:8091"]
+    volumes: ["funder-data:/data"]
+    read_only: true
+    restart: unless-stopped
+volumes:
+  relayer-data:
+  funder-data:

@@ -15,6 +15,9 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"sequoia/relayer/internal/gnochain"
+	"sequoia/relayer/internal/guard"
 )
 
 func main() {
@@ -26,7 +29,7 @@ func main() {
 }
 
 func run(log *slog.Logger) error {
-	ks := LoadKeySource(os.Getenv, os.Unsetenv)
+	ks := gnochain.LoadKeySource("RELAYER", os.Getenv, os.Unsetenv)
 	cfg, err := LoadConfig(os.Getenv)
 	if err != nil {
 		return err
@@ -44,11 +47,12 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	chain, err := NewGnoChain(cfg.RPCURL, cfg.ChainID, cfg.GasFee, cfg.MaxDeposit, ks)
-	ks = KeySource{} // drop our copy of the secret
+	gc, err := gnochain.New(cfg.RPCURL, cfg.ChainID, cfg.GasFee, cfg.MaxDeposit, ks)
+	ks = gnochain.KeySource{} // drop our copy of the secret
 	if err != nil {
 		return err
 	}
+	chain := gnoChain{gc}
 
 	now := time.Now
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -56,9 +60,20 @@ func run(log *slog.Logger) error {
 	q := NewQueue(chain, cfg.QueueSize, cfg.Simulate)
 	go q.Run(ctx)
 
+	budget := guard.NewBudget(now, cfg.DailyGas, cfg.DailyUgnot)
+	budget.SetClassLimit("register", cfg.DailyGasRegister, cfg.DailyUgnotRegister)
+	if cfg.StateFile != "" {
+		if err := budget.Persist(cfg.StateFile, func(err error) { log.Error("saving the budget state", "error", err.Error()) }); err != nil {
+			return err
+		}
+	}
+	pow, err := guard.NewPoW(now, cfg.PoWDifficulty, cfg.PoWTTL, cfg.PoWMaxOutstanding)
+	if err != nil {
+		return err
+	}
 	srv := NewServer(cfg, entries, v,
-		NewRateLimiter(now, cfg.IPPerMin, cfg.IPBurst, cfg.GlobalPerMin, cfg.GlobalBurst),
-		NewBudget(now, cfg.DailyGas, cfg.DailyUgnot), q, chain, log, now)
+		guard.NewRateLimiter(now, cfg.IPPerMin, cfg.IPBurst, cfg.GlobalPerMin, cfg.GlobalBurst),
+		budget, pow, q, chain, log, now)
 	hs := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           srv.Handler(),
@@ -69,7 +84,8 @@ func run(log *slog.Logger) error {
 		MaxHeaderBytes:    16 << 10,
 	}
 	log.Info("relayer starting", "listen", cfg.Listen, "rpc", cfg.RPCURL, "chainId", cfg.ChainID,
-		"relayer", chain.Address(), "realms", cfg.Realms, "simulate", cfg.Simulate, "origins", cfg.AllowedOrigins)
+		"relayer", chain.Address(), "realms", cfg.Realms, "simulate", cfg.Simulate, "origins", cfg.AllowedOrigins,
+		"powBits", cfg.PoWDifficulty, "stateFile", cfg.StateFile)
 
 	errc := make(chan error, 1)
 	go func() { errc <- hs.ListenAndServe() }()

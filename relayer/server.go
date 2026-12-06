@@ -1,19 +1,19 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"math"
-	"net"
 	"net/http"
-	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/gnolang/gno/tm2/pkg/std"
+
+	"sequoia/relayer/internal/guard"
 )
 
 // ChainInfo is the read-only side of the chain, for /v1/health.
@@ -28,12 +28,13 @@ type Server struct {
 	cfg       Config
 	entries   []Entry
 	validator *Validator
-	limiter   *RateLimiter
-	budget    *Budget
+	limiter   *guard.RateLimiter
+	budget    *guard.Budget
+	pow       *guard.PoW
 	queue     *Queue
 	info      ChainInfo
 	log       *slog.Logger
-	now       Clock
+	now       guard.Clock
 	maxUgnot  int64 // worst-case ugnot of one call: fee + storage deposit cap
 
 	healthMu  sync.Mutex
@@ -41,8 +42,8 @@ type Server struct {
 	healthVal map[string]any
 }
 
-func NewServer(cfg Config, entries []Entry, v *Validator, l *RateLimiter, b *Budget, q *Queue, info ChainInfo, log *slog.Logger, now Clock) *Server {
-	s := &Server{cfg: cfg, entries: entries, validator: v, limiter: l, budget: b, queue: q, info: info, log: log, now: now}
+func NewServer(cfg Config, entries []Entry, v *Validator, l *guard.RateLimiter, b *guard.Budget, p *guard.PoW, q *Queue, info ChainInfo, log *slog.Logger, now guard.Clock) *Server {
+	s := &Server{cfg: cfg, entries: entries, validator: v, limiter: l, budget: b, pow: p, queue: q, info: info, log: log, now: now}
 	if fee, err := std.ParseCoin(cfg.GasFee); err == nil {
 		s.maxUgnot += fee.Amount
 	}
@@ -55,42 +56,79 @@ func NewServer(cfg Config, entries []Entry, v *Validator, l *RateLimiter, b *Bud
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/relay", s.relay)
+	mux.HandleFunc("POST /v1/challenge", s.challenge)
 	mux.HandleFunc("GET /v1/health", s.health)
 	mux.HandleFunc("GET /v1/config", s.config)
-	return s.cors(mux)
-}
-
-// cors allows only the configured origins and answers preflights itself,
-// before any rate limiting.
-func (s *Server) cors(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Add("Vary", "Origin")
-		origin := r.Header.Get("Origin")
-		allowed := origin != "" && slices.Contains(s.cfg.AllowedOrigins, origin)
-		if allowed {
-			h := w.Header()
-			h.Set("Access-Control-Allow-Origin", origin)
-			h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-			h.Set("Access-Control-Allow-Headers", "Content-Type")
-			h.Set("Access-Control-Expose-Headers", "Retry-After")
-			h.Set("Access-Control-Max-Age", "600")
-		}
-		if r.Method == http.MethodOptions {
-			if allowed {
-				w.WriteHeader(http.StatusNoContent)
-			} else {
-				w.WriteHeader(http.StatusForbidden)
-			}
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
+	return guard.CORS(s.cfg.AllowedOrigins, mux)
 }
 
 type relayRequest struct {
-	Realm string   `json:"realm"`
-	Func  string   `json:"func"`
-	Args  []string `json:"args"`
+	Realm string       `json:"realm"`
+	Func  string       `json:"func"`
+	Args  []string     `json:"args"`
+	PoW   *powSolution `json:"pow,omitempty"` // required for calls marked pow (Register)
+}
+
+// powSolution answers a challenge from POST /v1/challenge.
+type powSolution struct {
+	Challenge string `json:"challenge"` // base64, as issued
+	Nonce     string `json:"nonce"`     // decimal uint64
+}
+
+type challengeRequest struct {
+	Action  string `json:"action"`  // "register"
+	Subject string `json:"subject"` // the base64 public key to be registered
+}
+
+// challenge issues a proof-of-work challenge for registering one public
+// key. It is rate-limited like a relay request.
+func (s *Server) challenge(w http.ResponseWriter, r *http.Request) {
+	ip := s.clientIP(r)
+	if ok, wait := s.limiter.Allow(ip); !ok {
+		s.log.Info("challenge refused", "ip", ip, "reason", "rate limit")
+		tooMany(w, wait, "rate limit: too many requests, retry later")
+		return
+	}
+	var req challengeRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || req.Action != "register" {
+		writeErr(w, http.StatusBadRequest, `body must be {"action": "register", "subject": "<base64 public key>"}`)
+		return
+	}
+	if err := checkB64(req.Subject, pkSize); err != nil {
+		writeErr(w, http.StatusBadRequest, "subject: "+err.Error())
+		return
+	}
+	tok, exp := s.pow.Issue(guard.ActionRegister, req.Subject)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"challenge":  base64.StdEncoding.EncodeToString(tok),
+		"difficulty": s.pow.Difficulty(),
+		"expiresAt":  exp.Unix(),
+		"algorithm":  "find a nonce (uint64) such that SHA-256(challenge bytes || nonce as 8 bytes big-endian) starts with difficulty zero bits; send {challenge, nonce as a decimal string} as \"pow\" with the call",
+	})
+}
+
+// checkPoW verifies the proof of work of a call that needs one.
+func (s *Server) checkPoW(c *Checked, sol *powSolution) error {
+	if !c.PoW {
+		return nil
+	}
+	if sol == nil {
+		return &ValidationError{Status: http.StatusPreconditionRequired, Msg: c.Func + " needs a proof of work: POST /v1/challenge {\"action\": \"register\", \"subject\": <public key>}, solve it, and send it as \"pow\""}
+	}
+	tok, err := base64.StdEncoding.DecodeString(sol.Challenge)
+	if err != nil {
+		return &ValidationError{Status: http.StatusBadRequest, Msg: "pow.challenge is not base64"}
+	}
+	n, err := strconv.ParseUint(sol.Nonce, 10, 64)
+	if err != nil {
+		return &ValidationError{Status: http.StatusBadRequest, Msg: "pow.nonce must be a decimal uint64"}
+	}
+	if err := s.pow.Verify(guard.ActionRegister, c.Subject, tok, n); err != nil {
+		return &ValidationError{Status: http.StatusForbidden, Msg: err.Error()}
+	}
+	return nil
 }
 
 func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
@@ -135,35 +173,46 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 	}
 	lg = lg.With("realm", c.Path, "func", c.Func, "id", c.ID, "argBytes", c.ArgSizes, "gasWanted", c.GasWanted)
 
-	if ok, wait := s.budget.Reserve(c.GasWanted, s.maxUgnot); !ok {
-		lg.Warn("relay refused", "reason", "daily budget")
-		tooMany(w, wait, "the relayer's daily gas budget is spent; it resets at 00:00 UTC")
+	// The proof of work is checked before any budget is held or any node
+	// work (simulation) is done.
+	if err := s.checkPoW(c, req.PoW); err != nil {
+		lg.Info("relay refused", "reason", "proof of work", "error", err.Error())
+		writeErr(w, err.(*ValidationError).Status, err.Error())
+		return
+	}
+	if ok, wait := s.budget.Reserve(c.Class, c.GasWanted, s.maxUgnot); !ok {
+		lg.Warn("relay refused", "reason", "daily budget", "class", c.Class)
+		msg := "the relayer's daily gas budget is spent; it resets at 00:00 UTC"
+		if c.Class != "" {
+			msg = "the relayer's daily budget for " + c.Func + " (or in total) is spent; it resets at 00:00 UTC"
+		}
+		tooMany(w, wait, msg)
 		return
 	}
 	done, err := s.queue.Enqueue(r.Context(), c)
 	if err != nil {
-		s.budget.Settle(c.GasWanted, s.maxUgnot, 0, 0)
+		s.budget.Settle(c.Class, c.GasWanted, s.maxUgnot, 0, 0)
 		lg.Warn("relay refused", "reason", "queue full")
 		tooMany(w, 5*time.Second, "the relay queue is full, retry shortly")
 		return
 	}
 
 	finish := func(jr jobResult) {
-		gas, ugnot := jr.res.GasUsed, jr.res.UgnotSpent
-		if !jr.res.Broadcast { // refused in simulation or by the mempool: nothing paid
+		gas, ugnot := jr.Res.GasUsed, jr.Res.UgnotSpent
+		if !jr.Res.Broadcast { // refused in simulation or by the mempool: nothing paid
 			gas, ugnot = 0, 0
 		}
-		if jr.err != nil { // unknown outcome: charge the whole reservation
+		if jr.Err != nil { // unknown outcome: charge the whole reservation
 			gas, ugnot = c.GasWanted, s.maxUgnot
 		}
-		s.budget.Settle(c.GasWanted, s.maxUgnot, gas, ugnot)
-		attrs := []any{"ms", s.now().Sub(start).Milliseconds(), "broadcast", jr.res.Broadcast,
-			"gasUsed", jr.res.GasUsed, "ugnotSpent", jr.res.UgnotSpent, "txHash", jr.res.TxHash, "height", jr.res.Height}
+		s.budget.Settle(c.Class, c.GasWanted, s.maxUgnot, gas, ugnot)
+		attrs := []any{"ms", s.now().Sub(start).Milliseconds(), "broadcast", jr.Res.Broadcast,
+			"gasUsed", jr.Res.GasUsed, "ugnotSpent", jr.Res.UgnotSpent, "txHash", jr.Res.TxHash, "height", jr.Res.Height}
 		switch {
-		case jr.err != nil:
-			lg.Error("relay failed", append(attrs, "error", jr.err.Error())...)
-		case jr.res.Error != "":
-			lg.Info("relay call failed on chain", append(attrs, "error", jr.res.Error)...)
+		case jr.Err != nil:
+			lg.Error("relay failed", append(attrs, "error", jr.Err.Error())...)
+		case jr.Res.Error != "":
+			lg.Info("relay call failed on chain", append(attrs, "error", jr.Res.Error)...)
 		default:
 			lg.Info("relayed", attrs...)
 		}
@@ -175,12 +224,12 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 	case jr := <-done:
 		finish(jr)
 		switch {
-		case jr.err != nil:
-			writeErr(w, http.StatusBadGateway, "chain error: "+jr.err.Error())
-		case jr.res.Error != "":
-			writeJSON(w, http.StatusUnprocessableEntity, jr.res)
+		case jr.Err != nil:
+			writeErr(w, http.StatusBadGateway, "chain error: "+jr.Err.Error())
+		case jr.Res.Error != "":
+			writeJSON(w, http.StatusUnprocessableEntity, jr.Res)
 		default:
-			writeJSON(w, http.StatusOK, jr.res)
+			writeJSON(w, http.StatusOK, jr.Res)
 		}
 	case <-timer.C:
 		go func() { finish(<-done) }()
@@ -188,23 +237,7 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// clientIP is the TCP peer, or with TrustProxy the last X-Forwarded-For
-// entry (the one the trusted proxy appended).
-func (s *Server) clientIP(r *http.Request) string {
-	if s.cfg.TrustProxy {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			parts := strings.Split(xff, ",")
-			if ip := strings.TrimSpace(parts[len(parts)-1]); ip != "" {
-				return ip
-			}
-		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
+func (s *Server) clientIP(r *http.Request) string { return guard.ClientIP(r, s.cfg.TrustProxy) }
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	s.healthMu.Lock()
@@ -259,6 +292,8 @@ func (s *Server) config(w http.ResponseWriter, _ *http.Request) {
 			"perIpPerMinute": s.cfg.IPPerMin, "perIpBurst": s.cfg.IPBurst,
 			"globalPerMinute": s.cfg.GlobalPerMin, "globalBurst": s.cfg.GlobalBurst,
 			"dailyGas": s.cfg.DailyGas, "dailyUgnot": s.cfg.DailyUgnot, "queueSize": s.cfg.QueueSize,
+			"dailyGasRegister": s.cfg.DailyGasRegister, "dailyUgnotRegister": s.cfg.DailyUgnotRegister,
+			"powBits": s.pow.Difficulty(), "powLifetimeSeconds": int(s.pow.Lifetime().Seconds()),
 		},
 	})
 }

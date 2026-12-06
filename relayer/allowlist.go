@@ -47,6 +47,11 @@ type Entry struct {
 	Func      string    `json:"func"`
 	GasWanted int64     `json:"gasWanted"`
 	Args      []ArgSpec `json:"args"`
+	// PoW: the call needs a proof of work bound to its public-key argument
+	// (a free, permissionless call such as Register).
+	PoW bool `json:"pow,omitempty"`
+	// Class names a share of the daily budget ("register"), or "".
+	Class string `json:"class,omitempty"`
 }
 
 // DefaultAllowlist lists the signed calls of the Sequoia realms, with the
@@ -59,7 +64,7 @@ func DefaultAllowlist() []Entry {
 	dl := ArgSpec{Name: "deadline", Type: argInt}
 	sig := ArgSpec{Name: "sig", Type: argSig}
 	return []Entry{
-		{Realm: "pqid", Func: "Register", GasWanted: 80_000_000, Args: []ArgSpec{
+		{Realm: "pqid", Func: "Register", GasWanted: 80_000_000, PoW: true, Class: "register", Args: []ArgSpec{
 			{Name: "paramSet", Type: argParam}, {Name: "pk", Type: argPubKey}, dl, sig}},
 		{Realm: "pqid", Func: "Rotate", GasWanted: 150_000_000, Args: []ArgSpec{
 			id, {Name: "newParamSet", Type: argParam}, {Name: "newPk", Type: argPubKey}, dl, sig,
@@ -97,10 +102,15 @@ func LoadAllowlist(path string) ([]Entry, error) {
 		if e.Realm == "" || e.Func == "" || e.GasWanted <= 0 {
 			return nil, fmt.Errorf("allowlist %s: entry %s.%s needs realm, func and a positive gasWanted", path, e.Realm, e.Func)
 		}
+		hasKey := false
 		for _, a := range e.Args {
 			if !knownType(a.Type) {
 				return nil, fmt.Errorf("allowlist %s: %s.%s: unknown argument type %q", path, e.Realm, e.Func, a.Type)
 			}
+			hasKey = hasKey || a.Type == argPubKey
+		}
+		if e.PoW && !hasKey {
+			return nil, fmt.Errorf("allowlist %s: %s.%s: a proof of work is bound to a pubkey argument, and it has none", path, e.Realm, e.Func)
 		}
 	}
 	return es, nil
@@ -176,6 +186,9 @@ type Checked struct {
 	GasWanted int64
 	ID        string // the identity the call acts for, if any (for logs)
 	ArgSizes  []int  // byte length of each argument (for logs)
+	PoW       bool   // a proof of work bound to Subject is required
+	Subject   string // the public-key argument (base64)
+	Class     string // budget class
 }
 
 // Check validates realm, function and arguments. The realm may be given as
@@ -192,13 +205,16 @@ func (v *Validator) Check(realm, fn string, args []string) (*Checked, error) {
 	if len(args) != len(e.Args) {
 		return nil, refuse(400, "%s takes %d arguments, got %d", e.Func, len(e.Args), len(args))
 	}
-	c := &Checked{Path: path, Func: fn, Args: args, GasWanted: e.GasWanted}
+	c := &Checked{Path: path, Func: fn, Args: args, GasWanted: e.GasWanted, PoW: e.PoW, Class: e.Class}
 	for i, spec := range e.Args {
 		if err := v.checkArg(spec, args[i]); err != nil {
 			return nil, refuse(400, "argument %d (%s): %v", i, spec.Name, err)
 		}
 		if spec.Type == argID {
 			c.ID = args[i]
+		}
+		if spec.Type == argPubKey && c.Subject == "" {
+			c.Subject = args[i]
 		}
 		c.ArgSizes = append(c.ArgSizes, len(args[i]))
 	}
@@ -276,12 +292,15 @@ type PublicEntry struct {
 	Func      string    `json:"func"`
 	GasWanted int64     `json:"gasWanted"`
 	Args      []ArgSpec `json:"args"`
+	PoW       bool      `json:"pow,omitempty"`
+	Class     string    `json:"class,omitempty"`
 }
 
 func publicAllowlist(entries []Entry, realms map[string]string) []PublicEntry {
 	out := make([]PublicEntry, 0, len(entries))
 	for _, e := range entries {
-		out = append(out, PublicEntry{Realm: e.Realm, Path: realms[e.Realm], Func: e.Func, GasWanted: e.GasWanted, Args: e.Args})
+		out = append(out, PublicEntry{Realm: e.Realm, Path: realms[e.Realm], Func: e.Func, GasWanted: e.GasWanted, Args: e.Args,
+			PoW: e.PoW, Class: e.Class})
 	}
 	return out
 }

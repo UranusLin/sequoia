@@ -133,6 +133,22 @@ gomutant $S 's/if m.action == "authorize" \{\n\t\twhat = "RealmNonceOf/if false 
 gomutant $S 's/if err != nil \|\| !bytes.Equal\(keyHash\(pk\), m.keyID\) \{/if err != nil || false \&\& !bytes.Equal(keyHash(pk), m.keyID) {/' tools/pqsign "pqsign: key not checked against KeyOf"
 gomutant $S 's/if line == "\( "\+typ\+"\)" \{/if false {/' tools/pqsign "pqsign: ( string) qeval result not parsed"
 
+G=relayer/internal/guard/pow.go R=relayer/server.go F=relayer/cmd/funder/main.go
+gomutant $G 's/if !hmac.Equal\(token\[macStart:\], p.mac\(token\[:macStart\]\)\) \{/if false {/' relayer "pow: forged or foreign challenge accepted"
+gomutant $G 's/if !hmac.Equal\(token\[11:43\], h\[:\]\) \{/if false \&\& !hmac.Equal(token[11:43], h[:]) {/' relayer "pow: challenge not bound to the public key"
+gomutant $G 's/if _, seen := p.used\[id\]; seen \{/if _, seen := p.used[id]; false \&\& seen {/' relayer "pow: challenge reusable"
+gomutant $G 's/if now > exp \{/if false \&\& now > exp {/' relayer "pow: expired challenge accepted"
+gomutant $G 's/if int\(token\[2\]\) < p.difficulty \{/if false {/' relayer "pow: easier challenge accepted"
+gomutant $R 's/if err := s.checkPoW\(c, req.PoW\); err != nil \{/if err := s.checkPoW(c, req.PoW); false \&\& err != nil {/' relayer "relayer: Register without proof of work"
+gomutant $R 's/s.budget.Reserve\(c.Class, /s.budget.Reserve("", /' relayer "relayer: registrations not held to their own budget"
+gomutant relayer/internal/guard/limits.go 's/if f.Day == b.day \{/if false \&\& f.Day == b.day {/' relayer "relayer: budget reset by a restart"
+gomutant relayer/config.go 's/e.list\("RELAYER_ALLOWED_ORIGINS", ""\)/e.list("RELAYER_ALLOWED_ORIGINS", "http:\/\/localhost:5173")/' relayer "relayer: a browser origin allowed by default"
+gomutant $F 's/if err := l.saveLocked\(\); err != nil \{\n\t\tdelete/if err := error(nil); err != nil {\n\t\tdelete/' relayer "funder: deposit sent before the state file records it"
+gomutant $F 's/if _, ok := l.st.Funded\[id\]; ok \{/if _, ok := l.st.Funded[id]; false \&\& ok {/; s/if f, ok := s.ledger.Get\(req.ID\); ok \{/if f, ok := s.ledger.Get(req.ID); false \&\& ok {/' relayer "funder: an identity funded twice"
+gomutant $F 's/if l.st.Today >= maxPerDay \{/if false {/' relayer "funder: no daily cap"
+gomutant $F 's/if f.Status == "pending" \{/if false \&\& f.Status == "pending" {/' relayer "funder: a deposit pending at a crash can be paid again"
+gomutant $F 's/err != nil \|\| st != "active" \{/err != nil {/' relayer "funder: inactive identity funded"
+
 rm -f "$OUT"
 git status --short -- r p
 exit $bad

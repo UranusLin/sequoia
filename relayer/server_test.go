@@ -3,16 +3,23 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/gnolang/gno/tm2/pkg/crypto/bip39"
+
+	"sequoia/relayer/internal/gnochain"
+	"sequoia/relayer/internal/guard"
 )
 
 // fakeChain records calls in order. gate, if set, blocks each Submit until
@@ -54,6 +61,28 @@ func (f *fakeChain) Address() string         { return testAddr }
 func (f *fakeChain) Balance() (int64, error) { return 5_000_000, nil }
 func (f *fakeChain) Height() (int64, error)  { return 42, nil }
 
+type fakeClock struct{ t time.Time }
+
+func (c *fakeClock) now() time.Time      { return c.t }
+func (c *fakeClock) add(d time.Duration) { c.t = c.t.Add(d) }
+func newClock() *fakeClock               { return &fakeClock{t: time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)} }
+
+func testMnemonic(t *testing.T) string {
+	t.Helper()
+	ent, err := bip39.NewEntropy(256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := bip39.NewMnemonic(ent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// testPoWBits keeps the tests' proofs of work cheap.
+const testPoWBits = 6
+
 func testConfig() Config {
 	c, err := LoadConfig(func(string) string { return "" })
 	if err != nil {
@@ -62,6 +91,7 @@ func testConfig() Config {
 	c.Realms = testRealms
 	c.IPBurst, c.IPPerMin = 100, 100
 	c.GlobalBurst, c.GlobalPerMin = 100, 100
+	c.PoWDifficulty = testPoWBits
 	return c
 }
 
@@ -71,6 +101,12 @@ func newTestServer(t *testing.T, cfg Config, chain *fakeChain) (*Server, *bytes.
 }
 
 func newTestServerInfo(t *testing.T, cfg Config, chain Chain, info ChainInfo) (*Server, *bytes.Buffer) {
+	t.Helper()
+	s, logs, _ := newTestServerClock(t, cfg, chain, info)
+	return s, logs
+}
+
+func newTestServerClock(t *testing.T, cfg Config, chain Chain, info ChainInfo) (*Server, *bytes.Buffer, *fakeClock) {
 	t.Helper()
 	v, err := NewValidator(DefaultAllowlist(), cfg.Realms, cfg.Allow128f)
 	if err != nil {
@@ -82,11 +118,17 @@ func newTestServerInfo(t *testing.T, cfg Config, chain Chain, info ChainInfo) (*
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go q.Run(ctx)
+	budget := guard.NewBudget(clk.now, cfg.DailyGas, cfg.DailyUgnot)
+	budget.SetClassLimit("register", cfg.DailyGasRegister, cfg.DailyUgnotRegister)
+	pow, err := guard.NewPoW(clk.now, cfg.PoWDifficulty, cfg.PoWTTL, cfg.PoWMaxOutstanding)
+	if err != nil {
+		t.Fatal(err)
+	}
 	s := NewServer(cfg, DefaultAllowlist(), v,
-		NewRateLimiter(clk.now, cfg.IPPerMin, cfg.IPBurst, cfg.GlobalPerMin, cfg.GlobalBurst),
-		NewBudget(clk.now, cfg.DailyGas, cfg.DailyUgnot), q, info,
+		guard.NewRateLimiter(clk.now, cfg.IPPerMin, cfg.IPBurst, cfg.GlobalPerMin, cfg.GlobalBurst),
+		budget, pow, q, info,
 		slog.New(slog.NewJSONHandler(logs, nil)), clk.now)
-	return s, logs
+	return s, logs, clk
 }
 
 func postBody(text string) string {
@@ -309,11 +351,11 @@ func TestCORS(t *testing.T) {
 func TestHealthAndConfigShowNoSecrets(t *testing.T) {
 	mnemonic := testMnemonic(t)
 	env := map[string]string{"RELAYER_MNEMONIC": mnemonic, "RELAYER_KEY_PASSWORD": "hunter2"}
-	ks := LoadKeySource(func(k string) string { return env[k] }, func(k string) error { delete(env, k); return nil })
+	ks := gnochain.LoadKeySource("RELAYER", func(k string) string { return env[k] }, func(k string) error { delete(env, k); return nil })
 	if ks.Mnemonic != mnemonic || len(env) != 0 {
 		t.Fatalf("key variables must be read, then removed from the environment: %v", env)
 	}
-	gc, err := NewGnoChain("http://127.0.0.1:1", "dev", "1000000ugnot", "2000000ugnot", KeySource{Mnemonic: ks.Mnemonic})
+	gc, err := gnochain.New("http://127.0.0.1:1", "dev", "1000000ugnot", "2000000ugnot", gnochain.KeySource{Mnemonic: ks.Mnemonic})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,5 +422,129 @@ func TestHostileInputStaysSmall(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), sig[:100]) {
 		t.Error("signature in logs")
+	}
+}
+
+// registerBody is a Register request for pk, with pow if given.
+func registerBody(pk string, pow *powSolution) string {
+	b, _ := json.Marshal(relayRequest{Realm: "pqid", Func: "Register", Args: []string{param128s, pk, "100", b64n(sigSize128)}, PoW: pow})
+	return string(b)
+}
+
+// solveFor asks the server for a challenge for pk and solves it.
+func solveFor(t *testing.T, h http.Handler, pk string) *powSolution {
+	t.Helper()
+	w := do(h, "POST", "/v1/challenge", `{"action":"register","subject":"`+pk+`"}`)
+	if w.Code != 200 {
+		t.Fatalf("challenge: %d %s", w.Code, w.Body)
+	}
+	var ch struct {
+		Challenge  string `json:"challenge"`
+		Difficulty int    `json:"difficulty"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &ch); err != nil || ch.Difficulty != testPoWBits {
+		t.Fatalf("challenge: %s", w.Body)
+	}
+	tok, _ := base64.StdEncoding.DecodeString(ch.Challenge)
+	return &powSolution{Challenge: ch.Challenge, Nonce: strconv.FormatUint(guard.Solve(tok, ch.Difficulty), 10)}
+}
+
+// TestRegisterNeedsPoW: Register is refused without a proof of work bound
+// to its public key, before any budget is held or the chain is called; a
+// solved challenge is accepted once.
+func TestRegisterNeedsPoW(t *testing.T) {
+	chain := &fakeChain{}
+	s, _ := newTestServer(t, testConfig(), chain)
+	h := s.Handler()
+	pkA := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
+	pkB := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{2}, 32))
+	before := s.budget.Status()
+
+	if w := do(h, "POST", "/v1/relay", registerBody(pkA, nil)); w.Code != 428 || !strings.Contains(w.Body.String(), "proof of work") {
+		t.Fatalf("no pow: %d %s", w.Code, w.Body)
+	}
+	solB := solveFor(t, h, pkB)
+	if w := do(h, "POST", "/v1/relay", registerBody(pkA, solB)); w.Code != 403 || !strings.Contains(w.Body.String(), "another subject") {
+		t.Fatalf("pow for another key: %d %s", w.Code, w.Body)
+	}
+	solA := solveFor(t, h, pkA)
+	wrong := *solA
+	n, _ := strconv.ParseUint(solA.Nonce, 10, 64)
+	tok, _ := base64.StdEncoding.DecodeString(solA.Challenge)
+	for guard.Solves(tok, n, testPoWBits) {
+		n++
+	}
+	wrong.Nonce = strconv.FormatUint(n, 10)
+	if w := do(h, "POST", "/v1/relay", registerBody(pkA, &wrong)); w.Code != 403 || !strings.Contains(w.Body.String(), "does not solve") {
+		t.Fatalf("wrong nonce: %d %s", w.Code, w.Body)
+	}
+	if after := s.budget.Status(); len(chain.calls) != 0 || after.GasRemaining != before.GasRemaining || after.Classes["register"].GasRemaining != before.Classes["register"].GasRemaining {
+		t.Fatalf("a refused proof of work reached the chain (%d calls) or the budget", len(chain.calls))
+	}
+	if w := do(h, "POST", "/v1/relay", registerBody(pkA, solA)); w.Code != 200 {
+		t.Fatalf("valid pow: %d %s", w.Code, w.Body)
+	}
+	if w := do(h, "POST", "/v1/relay", registerBody(pkA, solA)); w.Code != 403 || !strings.Contains(w.Body.String(), "already used") {
+		t.Fatalf("replayed pow: %d %s", w.Code, w.Body)
+	}
+	// Other calls need none.
+	if w := do(h, "POST", "/v1/relay", postBody("hi")); w.Code != 200 {
+		t.Fatalf("post: %d %s", w.Code, w.Body)
+	}
+	for _, body := range []string{`{"action":"fund","subject":"` + pkA + `"}`, `{"action":"register","subject":"x"}`, `{"action":"register"}`, `{}`} {
+		if w := do(h, "POST", "/v1/challenge", body); w.Code != 400 {
+			t.Errorf("challenge %s: %d", body, w.Code)
+		}
+	}
+}
+
+// TestRegisterSubBudget: when the day's register budget is spent,
+// registrations are refused but posts still go through.
+func TestRegisterSubBudget(t *testing.T) {
+	cfg := testConfig()
+	cfg.DailyGasRegister = 80_000_000 // one Register's gas cap
+	s, _ := newTestServer(t, cfg, &fakeChain{})
+	h := s.Handler()
+	for i, want := range []int{200, 429} {
+		pk := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{byte(10 + i)}, 32))
+		w := do(h, "POST", "/v1/relay", registerBody(pk, solveFor(t, h, pk)))
+		if w.Code != want {
+			t.Fatalf("register %d: %d %s", i, w.Code, w.Body)
+		}
+		if want == 429 && !strings.Contains(w.Body.String(), "budget for Register") {
+			t.Fatalf("register refusal: %s", w.Body)
+		}
+	}
+	if w := do(h, "POST", "/v1/relay", postBody("still served")); w.Code != 200 {
+		t.Fatalf("post after the register budget is spent: %d %s", w.Code, w.Body)
+	}
+}
+
+// TestStrictDefaults: by default no browser origin may call the relayer,
+// and the budget is kept in a state file.
+func TestStrictDefaults(t *testing.T) {
+	c, err := LoadConfig(func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.AllowedOrigins) != 0 || c.StateFile == "" || c.PoWDifficulty != DefaultPoWBits {
+		t.Fatalf("defaults: %+v", c)
+	}
+	c.Realms = testRealms
+	s, _ := newTestServer(t, c, &fakeChain{})
+	for _, o := range []string{"http://localhost:5173", "http://localhost:3000", "http://localhost:5288"} {
+		w := do(s.Handler(), "OPTIONS", "/v1/relay", "", "Origin", o, "Access-Control-Request-Method", "POST")
+		if w.Code != 403 || w.Header().Get("Access-Control-Allow-Origin") != "" {
+			t.Errorf("default CORS allowed %s", o)
+		}
+	}
+	c2, _ := LoadConfig(func(k string) string {
+		if k == "RELAYER_STATE_FILE" {
+			return "none"
+		}
+		return ""
+	})
+	if c2.StateFile != "" {
+		t.Fatal(`RELAYER_STATE_FILE=none must keep the budget in memory`)
 	}
 }

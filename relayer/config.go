@@ -29,8 +29,16 @@ type Config struct {
 	GlobalBurst    int
 	DailyGas       int64
 	DailyUgnot     int64
-	QueueSize      int
-	RequestTimeout time.Duration
+	// Register has its own share of the daily budget, so free
+	// registrations cannot use up what posts and attestations need.
+	DailyGasRegister   int64
+	DailyUgnotRegister int64
+	StateFile          string // budget counters, kept across restarts ("" keeps them in memory)
+	PoWDifficulty      int    // leading zero bits a Register's proof of work needs
+	PoWTTL             time.Duration
+	PoWMaxOutstanding  int // bound of the used-challenge set
+	QueueSize          int
+	RequestTimeout     time.Duration
 }
 
 var realmNames = []string{"pqid", "pqboard", "pqnotary", "pqvault", "pqcouncil"}
@@ -39,26 +47,32 @@ var realmNames = []string{"pqid", "pqboard", "pqnotary", "pqvault", "pqcouncil"}
 func LoadConfig(getenv func(string) string) (Config, error) {
 	e := env{get: getenv}
 	c := Config{
-		Listen:         e.str("RELAYER_LISTEN", "127.0.0.1:8090"),
-		RPCURL:         e.str("RELAYER_RPC_URL", "http://127.0.0.1:26657"),
-		ChainID:        e.str("RELAYER_CHAIN_ID", "dev"),
-		AllowlistFile:  e.str("RELAYER_ALLOWLIST_FILE", ""),
-		GasFee:         e.str("RELAYER_GAS_FEE", "1000000ugnot"),
-		MaxDeposit:     e.str("RELAYER_MAX_DEPOSIT", "2000000ugnot"),
-		Simulate:       e.boolean("RELAYER_SIMULATE", true),
-		Allow128f:      e.boolean("RELAYER_ALLOW_128F", false),
-		AllowedOrigins: e.list("RELAYER_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:3000"),
-		TrustProxy:     e.boolean("RELAYER_TRUST_PROXY", false),
-		MaxBodyBytes:   e.int64("RELAYER_MAX_BODY_BYTES", 64<<10),
-		IPPerMin:       e.float("RELAYER_IP_PER_MIN", 6),
-		IPBurst:        int(e.int64("RELAYER_IP_BURST", 3)),
-		GlobalPerMin:   e.float("RELAYER_GLOBAL_PER_MIN", 30),
-		GlobalBurst:    int(e.int64("RELAYER_GLOBAL_BURST", 10)),
-		DailyGas:       e.int64("RELAYER_DAILY_GAS", 10_000_000_000),
-		DailyUgnot:     e.int64("RELAYER_DAILY_UGNOT", 300_000_000),
-		QueueSize:      int(e.int64("RELAYER_QUEUE_SIZE", 8)),
-		RequestTimeout: time.Duration(e.int64("RELAYER_REQUEST_TIMEOUT_SEC", 120)) * time.Second,
-		Realms:         map[string]string{},
+		Listen:             e.str("RELAYER_LISTEN", "127.0.0.1:8090"),
+		RPCURL:             e.str("RELAYER_RPC_URL", "http://127.0.0.1:26657"),
+		ChainID:            e.str("RELAYER_CHAIN_ID", "dev"),
+		AllowlistFile:      e.str("RELAYER_ALLOWLIST_FILE", ""),
+		GasFee:             e.str("RELAYER_GAS_FEE", "1000000ugnot"),
+		MaxDeposit:         e.str("RELAYER_MAX_DEPOSIT", "2000000ugnot"),
+		Simulate:           e.boolean("RELAYER_SIMULATE", true),
+		Allow128f:          e.boolean("RELAYER_ALLOW_128F", false),
+		AllowedOrigins:     e.list("RELAYER_ALLOWED_ORIGINS", ""), // none: no browser origin may call it unless listed
+		TrustProxy:         e.boolean("RELAYER_TRUST_PROXY", false),
+		MaxBodyBytes:       e.int64("RELAYER_MAX_BODY_BYTES", 64<<10),
+		IPPerMin:           e.float("RELAYER_IP_PER_MIN", 6),
+		IPBurst:            int(e.int64("RELAYER_IP_BURST", 3)),
+		GlobalPerMin:       e.float("RELAYER_GLOBAL_PER_MIN", 30),
+		GlobalBurst:        int(e.int64("RELAYER_GLOBAL_BURST", 10)),
+		DailyGas:           e.int64("RELAYER_DAILY_GAS", 10_000_000_000),
+		DailyUgnot:         e.int64("RELAYER_DAILY_UGNOT", 300_000_000),
+		DailyGasRegister:   e.int64("RELAYER_DAILY_GAS_REGISTER", 3_000_000_000),
+		DailyUgnotRegister: e.int64("RELAYER_DAILY_UGNOT_REGISTER", 90_000_000),
+		StateFile:          e.str("RELAYER_STATE_FILE", "relayer-budget.json"),
+		PoWDifficulty:      int(e.int64("RELAYER_POW_BITS", DefaultPoWBits)),
+		PoWTTL:             time.Duration(e.int64("RELAYER_POW_TTL_SEC", 120)) * time.Second,
+		PoWMaxOutstanding:  int(e.int64("RELAYER_POW_MAX_OUTSTANDING", 100_000)),
+		QueueSize:          int(e.int64("RELAYER_QUEUE_SIZE", 8)),
+		RequestTimeout:     time.Duration(e.int64("RELAYER_REQUEST_TIMEOUT_SEC", 120)) * time.Second,
+		Realms:             map[string]string{},
 	}
 	c.Namespace = e.str("RELAYER_NAMESPACE", "slhgno")
 	for _, n := range realmNames {
@@ -71,6 +85,12 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		if o == "*" {
 			return c, fmt.Errorf("RELAYER_ALLOWED_ORIGINS: list origins explicitly, \"*\" is not accepted")
 		}
+	}
+	if c.StateFile == "none" {
+		c.StateFile = ""
+	}
+	if c.PoWDifficulty < 1 || c.PoWDifficulty > 40 || c.PoWTTL < 10*time.Second || c.PoWMaxOutstanding < 1 {
+		return c, fmt.Errorf("RELAYER_POW_BITS must be 1-40, RELAYER_POW_TTL_SEC at least 10, RELAYER_POW_MAX_OUTSTANDING positive")
 	}
 	if c.QueueSize < 1 || c.MaxBodyBytes < 1024 || c.IPBurst < 1 || c.GlobalBurst < 1 {
 		return c, fmt.Errorf("queue size, burst sizes and body limit must be positive (body at least 1024)")
@@ -92,21 +112,10 @@ func (c *Config) AddRealm(name string, getenv func(string) string) {
 	c.Realms[name] = p
 }
 
-// LoadKeySource reads the key variables and removes them from the process
-// environment, so nothing started later, and no dump of the environment,
-// sees them.
-func LoadKeySource(getenv func(string) string, unset func(string) error) KeySource {
-	ks := KeySource{
-		Mnemonic:    strings.TrimSpace(getenv("RELAYER_MNEMONIC")),
-		KeybaseDir:  getenv("RELAYER_KEYBASE_DIR"),
-		KeyName:     getenv("RELAYER_KEY_NAME"),
-		KeyPassword: getenv("RELAYER_KEY_PASSWORD"),
-	}
-	for _, k := range []string{"RELAYER_MNEMONIC", "RELAYER_KEY_PASSWORD"} {
-		_ = unset(k)
-	}
-	return ks
-}
+// DefaultPoWBits is the default proof-of-work difficulty for Register:
+// leading zero bits of SHA-256, about 2^bits hashes on average. Measured in
+// headless Chromium (docs/relayer.md), it takes a browser a few seconds.
+const DefaultPoWBits = 20
 
 type env struct {
 	get func(string) string

@@ -1,6 +1,8 @@
-package main
+package guard
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -72,27 +74,27 @@ func TestRateLimitSweep(t *testing.T) {
 func TestBudget(t *testing.T) {
 	c := newClock()
 	b := NewBudget(c.now, 200, 1000)
-	if ok, _ := b.Reserve(80, 100); !ok {
+	if ok, _ := b.Reserve("", 80, 100); !ok {
 		t.Fatal("first reserve")
 	}
-	if ok, _ := b.Reserve(80, 100); !ok {
+	if ok, _ := b.Reserve("", 80, 100); !ok {
 		t.Fatal("second reserve")
 	}
 	// 160 held: a third 80 would exceed 200 even though nothing is spent yet.
-	ok, wait := b.Reserve(80, 100)
+	ok, wait := b.Reserve("", 80, 100)
 	if ok || wait != 14*time.Hour {
 		t.Fatalf("third: ok=%v wait=%v, want refused until midnight UTC (14h)", ok, wait)
 	}
-	b.Settle(80, 100, 50, 60) // the call used less than its cap
-	b.Settle(80, 100, 0, 0)   // refused after simulation: nothing spent
+	b.Settle("", 80, 100, 50, 60) // the call used less than its cap
+	b.Settle("", 80, 100, 0, 0)   // refused after simulation: nothing spent
 	if s := b.Status(); s.GasUsed != 50 || s.GasRemaining != 150 || s.UgnotSpent != 60 || s.UgnotRemaining != 940 {
 		t.Fatalf("status %+v", s)
 	}
-	if ok, _ := b.Reserve(150, 10); !ok {
+	if ok, _ := b.Reserve("", 150, 10); !ok {
 		t.Fatal("exactly the remaining gas must fit")
 	}
-	b.Settle(150, 10, 150, 10)
-	if ok, _ := b.Reserve(1, 1); ok {
+	b.Settle("", 150, 10, 150, 10)
+	if ok, _ := b.Reserve("", 1, 1); ok {
 		t.Fatal("budget spent")
 	}
 	c.add(14 * time.Hour) // next UTC day
@@ -104,10 +106,73 @@ func TestBudget(t *testing.T) {
 func TestBudgetUgnot(t *testing.T) {
 	c := newClock()
 	b := NewBudget(c.now, 0, 150) // no gas limit
-	if ok, _ := b.Reserve(1e12, 100); !ok {
+	if ok, _ := b.Reserve("", 1e12, 100); !ok {
 		t.Fatal("gas limit 0 means none")
 	}
-	if ok, _ := b.Reserve(1, 100); ok {
+	if ok, _ := b.Reserve("", 1, 100); ok {
 		t.Fatal("ugnot limit must hold")
+	}
+}
+
+// TestRegisterSubBudget: registrations have their own daily limit inside
+// the total, so free registrations cannot use up what posts need.
+func TestRegisterSubBudget(t *testing.T) {
+	c := newClock()
+	b := NewBudget(c.now, 1000, 0)
+	b.SetClassLimit("register", 300, 0)
+	for i := 0; i < 3; i++ {
+		if ok, _ := b.Reserve("register", 100, 0); !ok {
+			t.Fatalf("register %d refused", i)
+		}
+		b.Settle("register", 100, 0, 100, 0)
+	}
+	if ok, _ := b.Reserve("register", 100, 0); ok {
+		t.Fatal("a fourth registration passed the register budget")
+	}
+	if ok, _ := b.Reserve("", 700, 0); !ok {
+		t.Fatal("posts must still have the rest of the total")
+	}
+	s := b.Status()
+	if s.Classes["register"].GasUsed != 300 || s.Classes["register"].GasRemaining != 0 || s.GasRemaining != 0 {
+		t.Fatalf("status %+v", s)
+	}
+}
+
+// TestBudgetPersist: the day's spend survives a restart, open reservations
+// count as spent after a crash, and another day starts from zero.
+func TestBudgetPersist(t *testing.T) {
+	c := newClock()
+	path := filepath.Join(t.TempDir(), "budget.json")
+	b := NewBudget(c.now, 1000, 500)
+	b.SetClassLimit("register", 400, 0)
+	if err := b.Persist(path, nil); err != nil {
+		t.Fatal(err)
+	}
+	b.Reserve("register", 100, 50)
+	b.Settle("register", 100, 50, 80, 40)
+	b.Reserve("", 200, 10) // still open when the process dies
+
+	b2 := NewBudget(c.now, 1000, 500)
+	b2.SetClassLimit("register", 400, 0)
+	if err := b2.Persist(path, nil); err != nil {
+		t.Fatal(err)
+	}
+	s := b2.Status()
+	if s.GasUsed != 280 || s.UgnotSpent != 50 || s.Classes["register"].GasUsed != 80 {
+		t.Fatalf("after restart: %+v", s)
+	}
+	c.add(24 * time.Hour)
+	b3 := NewBudget(c.now, 1000, 500)
+	if err := b3.Persist(path, nil); err != nil {
+		t.Fatal(err)
+	}
+	if s := b3.Status(); s.GasUsed != 0 {
+		t.Fatalf("next day: %+v", s)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewBudget(c.now, 1, 1).Persist(path, nil); err == nil {
+		t.Fatal("a corrupt state file must stop the start")
 	}
 }
