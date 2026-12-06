@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# End-to-end run of pqid + pqvault on a local gnodev chain, driven by
+# End-to-end run of every realm on a local gnodev chain, driven by
 # tools/pqsign and gnokey. Everything lives in .scratch/e2e (git-ignored);
 # the user's default gnokey home is never touched.
 #
 #   tools/e2e/gnodev-e2e.sh 2>&1 | tee .scratch/e2e.log
 #
-# Steps: keygen -> bind -> deposit -> withdraw without a valid signature
-# (rejected) -> withdraw with a signature (coins arrive) -> rotate -> withdraw
-# with the old key (rejected) -> withdraw with the new key. Step 10 deploys
-# a copy of p/slhdsa with addpkg to measure deploy gas (gnodev loads the
-# workspace packages at genesis, which reports no gas).
+# Accounts: "owner" (has an account and an address-bound identity),
+# "relayer" (submits and pays for everything else), "recipient" (starts
+# with nothing). "sam" and "tia" are standalone identities: key files only,
+# no account, and they never send a transaction.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -18,8 +17,8 @@ KH=$S/gnokey      # keybase gnodev premines (owner, relayer)
 RH=$S/recipient   # recipient keybase, NOT given to gnodev, so it starts at 0
 RPC=127.0.0.1:36657
 PW=e2e-throwaway
-PQID=gno.land/r/slhgno/pqid
-VAULT=gno.land/r/slhgno/pqvault
+NS=gno.land/r/slhgno
+PQID=$NS/pqid VAULT=$NS/pqvault NOTARY=$NS/pqnotary BOARD=$NS/pqboard CONFIG=$NS/pqconfig COUNCIL=$NS/pqcouncil
 export PATH=$HOME/.gno/bin:$PATH GNOROOT=${GNOROOT:-$HOME/.gno/src}
 
 rm -rf "$S" && mkdir -p "$S"
@@ -36,12 +35,23 @@ RELAYER=$(addr "$KH" relayer)
 RCPT=$(addr "$RH" recipient)
 echo "owner=$OWNER relayer=$RELAYER recipient=$RCPT"
 
+# pqconfig's first admin is a constant in its source; this run makes it the
+# owner's address, as a deployer would set it to their own ID.
+mkdir -p "$S/pkgs" && cp -R r/pqconfig "$S/pkgs/pqconfig" && rm "$S"/pkgs/pqconfig/*_test.gno
+perl -pi -e "s/^const FirstAdmin = .*/const FirstAdmin = \"$OWNER\"/" "$S/pkgs/pqconfig/pqconfig.gno"
+grep '^const FirstAdmin' "$S/pkgs/pqconfig/pqconfig.gno"
+
 gnodev local -home "$KH" -no-web -no-watch -node-rpc-listener "$RPC" \
-	./p/slhdsa ./r/pqid ./r/pqvault >"$S/gnodev.log" 2>&1 &
+	./p/slhdsa ./r/pqid ./r/pqvault ./r/pqnotary ./r/pqboard ./p/pqadmin "$S/pkgs/pqconfig" ./r/pqcouncil \
+	>"$S/gnodev.log" 2>&1 &
 GNODEV=$!
 trap 'kill $GNODEV 2>/dev/null || true; wait $GNODEV 2>/dev/null || true' EXIT
 for _ in $(seq 1 120); do grep -q "node is ready" "$S/gnodev.log" && break; sleep 1; done
 grep -q "node is ready" "$S/gnodev.log" || { cat "$S/gnodev.log"; exit 1; }
+# gnodev resolves module paths across the whole workspace; make sure it
+# loaded this run's pqconfig, not another copy under .scratch.
+gnokey query vm/qeval -remote "$RPC" -data "$NS/pqconfig.Admin()" | grep -q "\"$OWNER\"" ||
+	{ echo "gnodev loaded another copy of pqconfig; remove stale copies under .scratch" >&2; exit 1; }
 
 PQSIGN=("$S/pqsign")
 NET=(-remote "$RPC" -chainid dev -home "$KH" -insecure-password-stdin -broadcast)
@@ -50,80 +60,141 @@ step() { printf '\n===== %s\n' "$*"; }
 run() {
 	printf '$ %s\n' "$(printf '%q ' "$@" | sed -E 's/[A-Za-z0-9+\/]{200,}=*/<base64 elided>/g')"
 	set +e
-	"$@" 2>&1 | grep -v -E '^(goroutine|\t|runtime/|github.com|panic\(|main\.|created by|  /)' | head -40
+	"$@" 2>&1 | grep -v -E '^(goroutine|\t|runtime/|github.com|panic\(|main\.|created by|  /)' |
+		sed -E 's/[A-Za-z0-9+\/]{200,}=*/<base64 elided>/g' | head -40
 	local rc=${PIPESTATUS[0]}
 	set -e
 	echo "[exit $rc]"
 }
+qeval() { run gnokey query vm/qeval -remote "$RPC" -data "$1"; }
 balance() { gnokey query "bank/balances/$1" -remote "$RPC" | sed -n 's/^data: //p'; }
+sid() { "$S/pqsign" pubkey -key "$1" | awk '{print $3}'; }
 
-step "1. keygen (two SLH-DSA-SHA2-128s keys)"
-run "${PQSIGN[@]}" keygen -out "$S/k1.key"
-run "${PQSIGN[@]}" keygen -out "$S/k2.key"
+step "1. keys: owner's k1; sam's s1, s2; tia's t1 (all SLH-DSA-SHA2-128s)"
+for k in k1 s1 s2 t1; do run "${PQSIGN[@]}" keygen -out "$S/$k.key"; done
+SAM=$(sid "$S/s1.key")
+TIA=$(sid "$S/t1.key")
+echo "sam=$SAM tia=$TIA"
 
 step "2. bind k1 to the owner address (owner signs the tx; k1 signs the proof of possession)"
 echo "$PW" | run "${PQSIGN[@]}" bind -key "$S/k1.key" -addr "$OWNER" -from owner "${NET[@]}"
-run gnokey query vm/qeval -remote "$RPC" -data "$PQID.Status(\"$OWNER\")"
+qeval "$PQID.Status(\"$OWNER\")"
 
-step "3. deposit 5000000ugnot"
-echo "$PW" | run gnokey maketx call -pkgpath "$VAULT" -func Deposit -send 5000000ugnot \
+step "3. register sam and tia as standalone identities; the relayer submits and pays"
+echo "$PW" | run "${PQSIGN[@]}" register -key "$S/s1.key" -from relayer "${NET[@]}"
+echo "$PW" | run "${PQSIGN[@]}" register -key "$S/t1.key" -from relayer "${NET[@]}"
+qeval "$PQID.KindOf(\"$SAM\")"
+
+step "4. deposits: the owner to itself, the relayer to sam (anyone may fund any identity)"
+echo "$PW" | run gnokey maketx call -pkgpath "$VAULT" -func Deposit -args "$OWNER" -send 5000000ugnot \
 	-gas-fee 1000000ugnot -gas-wanted 20000000 "${NET[@]}" owner
-run gnokey query vm/qeval -remote "$RPC" -data "$VAULT.BalanceOf(\"$OWNER\")"
+echo "$PW" | run gnokey maketx call -pkgpath "$VAULT" -func Deposit -args "$SAM" -send 3000000ugnot \
+	-gas-fee 1000000ugnot -gas-wanted 20000000 "${NET[@]}" relayer
+qeval "$VAULT.BalanceOf(\"$SAM\")"
 
-step "4. owner tries to withdraw with the account key only"
-# 4a is broadcast without simulation, so it is included in a block and fails
-# in DeliverTx; the other attempts are refused by gnokey's simulation.
+step "5. the owner's account key alone cannot withdraw (sent without simulation, fails in a block)"
 ZERO=$(head -c 7856 /dev/zero | base64 | tr -d '\n')
 echo "$PW" | run gnokey maketx call -pkgpath "$VAULT" -func Withdraw \
-	-args "$OWNER" -args "$OWNER" -args 1000000 -args "$ZERO" \
+	-args "$OWNER" -args "$OWNER" -args 1000000 -args 100000 -args "$ZERO" \
 	-gas-fee 1000000ugnot -gas-wanted 300000000 -simulate skip "${NET[@]}" owner
-echo "$PW" | run gnokey maketx call -pkgpath "$VAULT" -func Withdraw \
-	-args "$OWNER" -args "$OWNER" -args 1000000 -args "" \
-	-gas-fee 1000000ugnot -gas-wanted 300000000 "${NET[@]}" owner
-echo "$PW" | run gnokey maketx call -pkgpath "$VAULT" -func Withdraw \
-	-args "$OWNER" -args "$OWNER" -args 1000000 -args "AAAA=" \
-	-gas-fee 1000000ugnot -gas-wanted 300000000 "${NET[@]}" owner
-run gnokey query vm/qeval -remote "$RPC" -data "$VAULT.BalanceOf(\"$OWNER\")"
-run gnokey query vm/qeval -remote "$RPC" -data "$PQID.NonceOf(\"$OWNER\")"
+qeval "$VAULT.BalanceOf(\"$OWNER\")"
 
-step "5. withdraw 1000000ugnot to a fresh recipient, signed by k1, submitted by the relayer"
+step "6. sam withdraws 1000000ugnot to the recipient; signed by s1, submitted by the relayer"
 echo "recipient balance before: $(balance "$RCPT")"
-echo "$PW" | run "${PQSIGN[@]}" withdraw -key "$S/k1.key" -owner "$OWNER" -to "$RCPT" -amount 1000000 \
-	-from relayer "${NET[@]}"
+echo "$PW" | run "${PQSIGN[@]}" withdraw -key "$S/s1.key" -id "$SAM" -to "$RCPT" -amount 1000000 -from relayer "${NET[@]}"
 echo "recipient balance after: $(balance "$RCPT")"
-run gnokey query vm/qeval -remote "$RPC" -data "$VAULT.BalanceOf(\"$OWNER\")"
 
-step "6. rotate k1 -> k2 (signed by k1, submitted by the relayer)"
-echo "$PW" | run "${PQSIGN[@]}" rotate -key "$S/k1.key" -new "$S/k2.key" -addr "$OWNER" -from relayer "${NET[@]}"
+step "7. the owner pre-signs a board post now (board nonce 0) and holds it back"
+POST_CMD=$("${PQSIGN[@]}" call -key "$S/k1.key" -id "$OWNER" -realm "$BOARD" -func Post \
+	-digest 'DigestPost("{id}", "signed before my vault withdrawal", {deadline})' \
+	-payload 'post|signed before my vault withdrawal' \
+	-args '{id}' -args 'signed before my vault withdrawal' -args '{deadline}' \
+	-from relayer -remote "$RPC" -chainid dev -home "$KH" -insecure-password-stdin 2>/dev/null)
+echo "(signed; command held back)"
 
-step "7. withdraw signed by the old key k1 is rejected"
-echo "$PW" | run "${PQSIGN[@]}" withdraw -key "$S/k1.key" -owner "$OWNER" -to "$RCPT" -amount 500000 \
+step "8. rotate sam s1 -> s2: s1 signs, s2 proves possession, relayer submits"
+echo "$PW" | run "${PQSIGN[@]}" rotate -key "$S/s1.key" -new "$S/s2.key" -id "$SAM" -from relayer "${NET[@]}"
+qeval "$PQID.NonceOf(\"$SAM\")"
+
+step "9. a withdrawal signed by the old key s1 is rejected (in a block); s2 works"
+echo "$PW" | run "${PQSIGN[@]}" withdraw -key "$S/s1.key" -id "$SAM" -to "$RCPT" -amount 500000 \
 	-from relayer -simulate skip "${NET[@]}"
+echo "$PW" | run "${PQSIGN[@]}" withdraw -key "$S/s2.key" -id "$SAM" -to "$RCPT" -amount 500000 -from relayer "${NET[@]}"
 echo "recipient balance: $(balance "$RCPT")"
-run gnokey query vm/qeval -remote "$RPC" -data "$PQID.NonceOf(\"$OWNER\")"
 
-step "8. withdraw signed by the new key k2 succeeds"
-echo "$PW" | run "${PQSIGN[@]}" withdraw -key "$S/k2.key" -owner "$OWNER" -to "$RCPT" -amount 500000 \
+step "10. notary: sam (key s2) attests a document hash; relayer submits"
+HASH=$(printf 'Sequoia e2e document\n' | shasum -a 256 | awk '{print $1}')
+echo "$PW" | run "${PQSIGN[@]}" call -key "$S/s2.key" -id "$SAM" -realm "$NOTARY" -func Attest \
+	-digest "DigestAttest(\"{id}\", \"$HASH\", \"e2e run\", {deadline})" -payload "attest|$HASH|e2e run" \
+	-args '{id}' -args "$HASH" -args 'e2e run' -args '{deadline}' -from relayer "${NET[@]}"
+
+step "11. board: sam posts (key s2); relayer submits; a second post right away hits the cooldown"
+echo "$PW" | run "${PQSIGN[@]}" call -key "$S/s2.key" -id "$SAM" -realm "$BOARD" -func Post \
+	-digest 'DigestPost("{id}", "hello from a key with no account", {deadline})' \
+	-payload 'post|hello from a key with no account' \
+	-args '{id}' -args 'hello from a key with no account' -args '{deadline}' -from relayer "${NET[@]}"
+echo "$PW" | run "${PQSIGN[@]}" call -key "$S/s2.key" -id "$SAM" -realm "$BOARD" -func Post \
+	-digest 'DigestPost("{id}", "again", {deadline})' -payload 'post|again' \
+	-args '{id}' -args 'again' -args '{deadline}' -from relayer "${NET[@]}"
+
+step "12. per-realm nonces: the owner withdraws from the vault, then the post held back in step 7 still goes through"
+echo "$PW" | run "${PQSIGN[@]}" withdraw -key "$S/k1.key" -id "$OWNER" -to "$RCPT" -amount 250000 -from relayer "${NET[@]}"
+qeval "$PQID.RealmNonceOf(\"$OWNER\", \"$VAULT\")"
+qeval "$PQID.RealmNonceOf(\"$OWNER\", \"$BOARD\")"
+echo "$PW" | run eval "$POST_CMD"
+qeval "$PQID.RealmNonceOf(\"$OWNER\", \"$BOARD\")"
+
+step "13. council: owner, sam, tia; 2 of 3"
+echo "$PW" | run gnokey maketx call -pkgpath "$COUNCIL" -func NewCouncil -args "$OWNER,$SAM,$TIA" -args 2 \
+	-gas-fee 1000000ugnot -gas-wanted 50000000 "${NET[@]}" relayer
+echo "$PW" | run gnokey maketx call -pkgpath "$COUNCIL" -func Propose -args 0 -args "Adopt the e2e resolution" \
+	-gas-fee 1000000ugnot -gas-wanted 50000000 "${NET[@]}" relayer
+approve() { # key id
+	echo "$PW" | run "${PQSIGN[@]}" call -key "$1" -id "$2" -realm "$COUNCIL" -func Approve \
+		-digest 'DigestApprove(0, 0, "{id}", {deadline})' -payload 'approve|0|0|Adopt the e2e resolution' \
+		-args 0 -args 0 -args '{id}' -args '{deadline}' -from relayer "${NET[@]}"
+}
+approve "$S/t1.key" "$TIA"
+run gnokey query vm/qrender -remote "$RPC" -data "$COUNCIL:0"
+approve "$S/s2.key" "$SAM"
+run gnokey query vm/qrender -remote "$RPC" -data "$COUNCIL:0"
+echo "    a third approval after the threshold is refused"
+approve "$S/k1.key" "$OWNER"
+
+step "14. admin pattern: the owner (key k1) sets the message, then hands admin to sam, who accepts with s2"
+echo "$PW" | run "${PQSIGN[@]}" call -key "$S/k1.key" -id "$OWNER" -realm "$CONFIG" -func SetMessage \
+	-digest 'DigestSetMessage("hello pq", {deadline})' -payload 'admin|set-message|hello pq' \
+	-args 'hello pq' -args '{deadline}' -from relayer "${NET[@]}"
+echo "$PW" | run "${PQSIGN[@]}" call -key "$S/k1.key" -id "$OWNER" -realm "$CONFIG" -func OfferAdmin \
+	-digest "DigestOfferAdmin(\"$SAM\", {deadline})" -payload "admin-offer|$SAM" \
+	-args "$SAM" -args '{deadline}' -from relayer "${NET[@]}"
+echo "$PW" | run "${PQSIGN[@]}" call -key "$S/s2.key" -id "$SAM" -realm "$CONFIG" -func AcceptAdmin \
+	-digest 'DigestAcceptAdmin({deadline})' -payload "admin-accept|$OWNER" \
+	-args '{deadline}' -from relayer "${NET[@]}"
+qeval "$CONFIG.Admin()"
+echo "    the old admin's key is refused now: it signs a valid pqid message for pqconfig as the owner"
+echo "    (pqsign call would refuse, since DigestSetMessage now names sam), sent without simulation"
+H=$(curl -s "http://$RPC/status" | sed -n 's/.*"latest_block_height": *"\([0-9]*\)".*/\1/p')
+MSG=$(gnokey query vm/qeval -remote "$RPC" \
+	-data "$PQID.DigestAuthorize(\"$CONFIG\", \"$OWNER\", $((H + 100)), \"admin|set-message|old admin\")" |
+	sed -n 's/^data: ("\(.*\)" string)/\1/p')
+OLD=$("$S/pqsign" sign -key "$S/k1.key" -msg "$MSG" 2>/dev/null)
+echo "$PW" | run gnokey maketx call -pkgpath "$CONFIG" -func SetMessage -args 'old admin' -args $((H + 100)) -args "$OLD" \
+	-gas-fee 1000000ugnot -gas-wanted 300000000 -simulate skip "${NET[@]}" relayer
+qeval "$CONFIG.Message()"
+
+step "15. an expired deadline is refused"
+H=$(curl -s "http://$RPC/status" | sed -n 's/.*"latest_block_height": *"\([0-9]*\)".*/\1/p')
+echo "height $H; signing with deadline $((H - 1))"
+echo "$PW" | run "${PQSIGN[@]}" withdraw -key "$S/s2.key" -id "$SAM" -to "$RCPT" -amount 1 -deadline $((H - 1)) \
 	-from relayer "${NET[@]}"
-echo "recipient balance: $(balance "$RCPT")"
 
-step "9. Render pages"
-run gnokey query vm/qrender -remote "$RPC" -data "$PQID:$OWNER"
+step "16. Render pages"
+run gnokey query vm/qrender -remote "$RPC" -data "$PQID:$SAM"
 run gnokey query vm/qrender -remote "$RPC" -data "$VAULT:"
+run gnokey query vm/qrender -remote "$RPC" -data "$NOTARY:hash/$HASH"
+run gnokey query vm/qrender -remote "$RPC" -data "$BOARD:"
+run gnokey query vm/qrender -remote "$RPC" -data "$CONFIG:"
 
-step "10. addpkg a copy of p/slhdsa (with its tests) as gno.land/p/e2edeploy/slhdsa"
-# Only the pure package: after an addpkg of a new path, gnodev's lazy loader
-# reloads the node and replays the transaction, which then fails with
-# "package already exists", and the next transaction fails with
-# "unauthorized" (account sequence reset). So this is the last step, and the
-# realms' deploy cost is not measured here.
-D=$S/deploy
-mkdir -p "$D"
-cp -R p/slhdsa "$D/slhdsa"
-perl -pi -e 's{^module = .*}{module = "gno.land/p/e2edeploy/slhdsa"}' "$D"/slhdsa/gnomod.toml
-du -sk "$D/slhdsa"
-echo "$PW" | run gnokey maketx addpkg -pkgpath gno.land/p/e2edeploy/slhdsa -pkgdir "$D/slhdsa" \
-	-gas-fee 10000000ugnot -gas-wanted 3000000000 -max-deposit 100000000000ugnot "${NET[@]}" owner
-run gnokey query vm/qeval -remote "$RPC" -data 'gno.land/p/e2edeploy/slhdsa.SignatureSize'
-# Remove the copy so `gno test ./...` from the repository root does not pick it up.
-rm -rf "$D"
+step "17. sam never sent a transaction: the relayer and owner signed every one"
+echo "sam has no account key at all; its ID $SAM is not an address."

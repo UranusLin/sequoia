@@ -1,48 +1,57 @@
 // Command pqsign keeps an SLH-DSA key in a local file and signs pqid
 // messages with it.
 //
-// It never builds a pqid message itself. For every action it asks the realm
-// for the exact bytes to sign (DigestBind, DigestRotate, DigestRevoke, or
-// pqvault's DigestWithdraw) with `gnokey query vm/qeval`, decodes the
-// length-prefixed fields only to show them and to check that they name the
-// expected action, address and chain, signs with CIRCL, and then prints the
-// `gnokey maketx call` command, or runs it with -broadcast.
+// It never builds a pqid message itself. For every action it asks a realm
+// for the exact bytes to sign with `gnokey query vm/qeval` (pqid's Digest
+// helpers, or the Digest helper of the realm being called), decodes the
+// length-prefixed fields to show them, and refuses to sign unless they name
+// the expected chain, registry, action, caller realm, identity, deadline and
+// payload. It then signs with CIRCL and prints the `gnokey maketx call`
+// command, or runs it with -broadcast.
 //
 // Usage:
 //
 //	pqsign keygen   -out alice.key [-param SLH-DSA-SHA2-128s]
-//	pqsign pubkey   -key alice.key
-//	pqsign bind     -key alice.key -addr g1... -from <gnokey key>
-//	pqsign rotate   -key alice.key -new alice2.key -addr g1... -from <gnokey key>
-//	pqsign revoke   -key alice.key -addr g1... -from <gnokey key>
-//	pqsign withdraw -key alice.key -owner g1... -to g1... -amount 1000 -from <gnokey key>
-//	pqsign sign     -key alice.key -msg <base64 message from any Digest helper>
+//	pqsign pubkey   -key alice.key                 parameter set, public key, standalone ID
+//	pqsign bind     -key alice.key -addr g1... -from <gnokey key of that address>
+//	pqsign register -key alice.key -from <any gnokey key>
+//	pqsign rotate   -key alice.key -new alice2.key -id <ID> -from <any>
+//	pqsign revoke   -key alice.key -id <ID> -from <any>
+//	pqsign withdraw -key alice.key -id <ID> -to g1... -amount 1000 -from <any>
+//	pqsign call     -key alice.key -id <ID> -realm <path> -func <Func> -digest '<DigestExpr>' \
+//	                -payload '<exact payload>' -args ... -from <any>
+//	pqsign sign     -key alice.key -msg <base64 message>
 //
-// Network flags (all actions except keygen, pubkey and sign): -remote,
-// -chainid, -pqid, -vault, -gnokey, -home, -gas-wanted, -gas-fee, -simulate, -broadcast,
-// -insecure-password-stdin.
+// In -digest and -args of call, {id} and {deadline} are replaced by the
+// identity and the deadline; the signature is appended as the last -args.
+// The deadline is -deadline, or the current height plus -ttl (default 100
+// blocks), read from the node's /status.
 package main
 
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/cloudflare/circl/sign/slhdsa"
 )
 
-const sigContext = "pqid/v1"
+const sigContext = "pqid/v2"
 
 var b64 = base64.StdEncoding
 
@@ -73,7 +82,7 @@ func main() {
 		err = cmdPubkey(args)
 	case "sign":
 		err = cmdSign(args)
-	case "bind", "rotate", "revoke", "withdraw":
+	case "bind", "register", "rotate", "revoke", "withdraw", "call":
 		err = cmdAction(cmd, args)
 	default:
 		usage()
@@ -85,7 +94,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: pqsign keygen|pubkey|bind|rotate|revoke|withdraw|sign [flags]  (pqsign <cmd> -h for flags)")
+	fmt.Fprintln(os.Stderr, "usage: pqsign keygen|pubkey|bind|register|rotate|revoke|withdraw|call|sign [flags]  (pqsign <cmd> -h for flags)")
 	os.Exit(2)
 }
 
@@ -116,7 +125,8 @@ func cmdKeygen(args []string) error {
 	if _, err := f.Write(append(data, '\n')); err != nil {
 		return err
 	}
-	fmt.Printf("wrote %s\nparameter set: %s\npublic key:    %s\n", *out, *param, b64.EncodeToString(pk))
+	fmt.Printf("wrote %s\nparameter set: %s\npublic key:    %s\nstandalone ID: %s\n", *out, *param,
+		b64.EncodeToString(pk), standaloneID(*param, pk))
 	return nil
 }
 
@@ -128,16 +138,16 @@ func cmdPubkey(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println(k.param, b64.EncodeToString(k.pk))
+	fmt.Println(k.param, b64.EncodeToString(k.pk), standaloneID(k.param, k.pk))
 	return nil
 }
 
-// cmdSign signs a message obtained elsewhere (e.g. from DigestAuthorize of
-// a third-party realm) and prints the base64 signature.
+// cmdSign signs a message obtained elsewhere and prints the base64
+// signature. It shows the message but checks nothing.
 func cmdSign(args []string) error {
 	fs := flag.NewFlagSet("sign", flag.ExitOnError)
 	keyPath := fs.String("key", "", "key file")
-	msgB64 := fs.String("msg", "", "base64 message returned by a pqid Digest helper")
+	msgB64 := fs.String("msg", "", "base64 message returned by a Digest helper")
 	fs.Parse(args)
 	k, err := loadKey(*keyPath)
 	if err != nil {
@@ -162,7 +172,7 @@ func cmdSign(args []string) error {
 
 type netFlags struct {
 	remote, chainID, pqid, vault, gnokey, home, from, gasFee, simulate string
-	gasWanted                                                          int64
+	gasWanted, deadline, ttl                                           int64
 	broadcast, pwStdin                                                 bool
 }
 
@@ -176,21 +186,47 @@ func (n *netFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&n.from, "from", "", "gnokey key name or address that submits the transaction")
 	fs.StringVar(&n.gasFee, "gas-fee", "1000000ugnot", "gas fee")
 	fs.Int64Var(&n.gasWanted, "gas-wanted", 300_000_000, "gas wanted")
+	fs.Int64Var(&n.deadline, "deadline", 0, "last block height at which the signature is valid (0: current height + -ttl)")
+	fs.Int64Var(&n.ttl, "ttl", 100, "blocks from now until the deadline, if -deadline is 0")
 	fs.StringVar(&n.simulate, "simulate", "test", "gnokey -simulate mode: test, skip or only")
 	fs.BoolVar(&n.broadcast, "broadcast", false, "run gnokey maketx call instead of printing it")
 	fs.BoolVar(&n.pwStdin, "insecure-password-stdin", false, "pass -insecure-password-stdin to gnokey")
 }
 
+// want is what one message must contain before pqsign signs it.
+type want struct {
+	action, caller, id string
+	payload            []byte
+}
+
+// request is one message to fetch, check and sign.
+type request struct {
+	query string // qeval expression returning the base64 message
+	key   *key
+	want  want
+}
+
+type multiFlag []string
+
+func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(s string) error { *m = append(*m, s); return nil }
+
 func cmdAction(cmd string, args []string) error {
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	var n netFlags
 	n.register(fs)
-	keyPath := fs.String("key", "", "key file of the key that signs (for rotate and revoke: the CURRENT key)")
-	newKeyPath := fs.String("new", "", "rotate: key file of the new key")
-	addr := fs.String("addr", "", "bind, rotate, revoke: the address whose key is bound")
-	owner := fs.String("owner", "", "withdraw: vault owner")
+	keyPath := fs.String("key", "", "key file of the key that signs (rotate: the CURRENT key)")
+	newKeyPath := fs.String("new", "", "rotate: key file of the new key (it signs too)")
+	addr := fs.String("addr", "", "bind: the address to bind (must be the -from account)")
+	id := fs.String("id", "", "rotate, revoke, withdraw, call: the identity ID (g1... or pq1...)")
 	to := fs.String("to", "", "withdraw: recipient")
 	amount := fs.Int64("amount", 0, "withdraw: amount in ugnot")
+	realm := fs.String("realm", "", "call: realm to call")
+	fn := fs.String("func", "", "call: function to call")
+	digest := fs.String("digest", "", "call: Digest expression on -realm, e.g. 'DigestPost(\"{id}\", \"hi\", {deadline})'")
+	payload := fs.String("payload", "", "call: the exact payload the message must carry")
+	var extra multiFlag
+	fs.Var(&extra, "args", "call: argument before the signature (repeatable; {id} and {deadline} are replaced)")
 	fs.Parse(args)
 
 	k, err := loadKey(*keyPath)
@@ -200,76 +236,97 @@ func cmdAction(cmd string, args []string) error {
 	if n.from == "" {
 		return errors.New("-from (gnokey key that submits the transaction) is required")
 	}
+	deadline, err := n.resolveDeadline()
+	if err != nil {
+		return err
+	}
+	dl := strconv.FormatInt(deadline, 10)
 
 	var (
-		want     expected // what the payload must carry
-		query    string   // qeval expression returning the message
-		pkg, fn  string
-		callArgs []string // arguments before the signature
-		action   = cmd
-		subject  = *addr
+		reqs     []request
+		pkg, fun string
+		callArgs []string // arguments before the signatures
 	)
+	pkB64 := b64.EncodeToString(k.pk)
 	switch cmd {
 	case "bind":
-		pkB64 := b64.EncodeToString(k.pk)
-		want = expected{param: k.param, pk: k.pk}
-		query = call(n.pqid, "DigestBind", *addr, k.param, pkB64)
-		pkg, fn, callArgs = n.pqid, "Bind", []string{k.param, pkB64}
+		reqs = []request{{query: call(n.pqid, "DigestBind", q(*addr), q(k.param), q(pkB64), dl), key: k,
+			want: want{action: "bind", id: *addr, payload: keyPayload(k.param, k.pk)}}}
+		pkg, fun, callArgs = n.pqid, "Bind", []string{k.param, pkB64, dl}
+	case "register":
+		sa := standaloneID(k.param, k.pk)
+		reqs = []request{{query: call(n.pqid, "DigestRegister", q(k.param), q(pkB64), dl), key: k,
+			want: want{action: "register", id: sa, payload: keyPayload(k.param, k.pk)}}}
+		pkg, fun, callArgs = n.pqid, "Register", []string{k.param, pkB64, dl}
+		fmt.Fprintln(os.Stderr, "standalone ID:", sa)
 	case "rotate":
 		nk, err := loadKey(*newKeyPath)
 		if err != nil {
 			return fmt.Errorf("-new: %v", err)
 		}
-		pkB64 := b64.EncodeToString(nk.pk)
-		want = expected{param: nk.param, pk: nk.pk}
-		query = call(n.pqid, "DigestRotate", *addr, nk.param, pkB64)
-		pkg, fn, callArgs = n.pqid, "Rotate", []string{*addr, nk.param, pkB64}
+		newB64 := b64.EncodeToString(nk.pk)
+		p := keyPayload(nk.param, nk.pk)
+		reqs = []request{
+			{query: call(n.pqid, "DigestRotate", q(*id), q(nk.param), q(newB64), dl), key: k,
+				want: want{action: "rotate", id: *id, payload: p}},
+			{query: call(n.pqid, "DigestRotateNew", q(*id), q(nk.param), q(newB64), dl), key: nk,
+				want: want{action: "rotate-new", id: *id, payload: p}},
+		}
+		pkg, fun, callArgs = n.pqid, "Rotate", []string{*id, nk.param, newB64, dl}
 	case "revoke":
-		query = call(n.pqid, "DigestRevoke", *addr)
-		pkg, fn, callArgs = n.pqid, "Revoke", []string{*addr}
+		reqs = []request{{query: call(n.pqid, "DigestRevoke", q(*id), dl), key: k,
+			want: want{action: "revoke", id: *id, payload: []byte{}}}}
+		pkg, fun, callArgs = n.pqid, "Revoke", []string{*id, dl}
 	case "withdraw":
 		amt := strconv.FormatInt(*amount, 10)
-		want = expected{to: *to, amount: amt}
-		query = fmt.Sprintf("%s.DigestWithdraw(%q, %q, %s)", n.vault, *owner, *to, amt)
-		pkg, fn, callArgs = n.vault, "Withdraw", []string{*owner, *to, amt}
-		action, subject = "authorize", *owner
+		reqs = []request{{query: call(n.vault, "DigestWithdraw", q(*id), q(*to), amt, dl), key: k,
+			want: want{action: "authorize", caller: n.vault, id: *id, payload: []byte("withdraw|" + *to + "|" + amt + "ugnot")}}}
+		pkg, fun, callArgs = n.vault, "Withdraw", []string{*id, *to, amt, dl}
+	case "call":
+		if *realm == "" || *fn == "" || *digest == "" {
+			return errors.New("call: -realm, -func and -digest are required")
+		}
+		if !hasFlag(args, "payload") {
+			return errors.New("call: -payload is required: pqsign signs only the payload you name")
+		}
+		fill := strings.NewReplacer("{id}", *id, "{deadline}", dl).Replace
+		reqs = []request{{query: *realm + "." + fill(*digest), key: k,
+			want: want{action: "authorize", caller: *realm, id: *id, payload: []byte(*payload)}}}
+		pkg, fun = *realm, *fn
+		for _, a := range extra {
+			callArgs = append(callArgs, fill(a))
+		}
 	}
-	if subject == "" {
-		return errors.New("the address flag (-addr or -owner) is required")
-	}
-
-	msgB64, err := qeval(n, query)
-	if err != nil {
-		return err
-	}
-	msg, err := b64.DecodeString(msgB64)
-	if err != nil {
-		return fmt.Errorf("realm returned non-base64 digest %q", msgB64)
-	}
-	m, err := parseMessage(msg)
-	if err != nil {
-		return err
-	}
-	fmt.Fprint(os.Stderr, m.describe())
-	// Sanity checks on what we are about to sign. These read the realm's
-	// encoding; they do not replace it.
-	if m.action != action || m.addr != subject || m.chainID != n.chainID || m.realm != n.pqid {
-		return fmt.Errorf("refusing to sign: message is for action %q, address %q, chain %q, registry %q",
-			m.action, m.addr, m.chainID, m.realm)
-	}
-	if cmd == "withdraw" && m.caller != n.vault {
-		return fmt.Errorf("refusing to sign: withdraw message names caller realm %q, want %q", m.caller, n.vault)
-	}
-	if err := checkPayload(cmd, m.payload, want); err != nil {
-		return err
+	if reqs[0].want.id == "" {
+		return errors.New("the identity flag (-addr or -id) is required")
 	}
 
-	sig, err := k.sign(msg)
-	if err != nil {
-		return err
+	for _, r := range reqs {
+		msgB64, err := qeval(n, r.query)
+		if err != nil {
+			return err
+		}
+		msg, err := b64.DecodeString(msgB64)
+		if err != nil {
+			return fmt.Errorf("realm returned non-base64 digest %q", msgB64)
+		}
+		m, err := parseMessage(msg)
+		if err != nil {
+			return err
+		}
+		fmt.Fprint(os.Stderr, m.describe())
+		if err := m.check(n, r.want, deadline); err != nil {
+			return err
+		}
+		sig, err := r.key.sign(msg)
+		if err != nil {
+			return err
+		}
+		callArgs = append(callArgs, b64.EncodeToString(sig))
 	}
-	argv := []string{"maketx", "call", "-pkgpath", pkg, "-func", fn}
-	for _, a := range append(callArgs, b64.EncodeToString(sig)) {
+
+	argv := []string{"maketx", "call", "-pkgpath", pkg, "-func", fun}
+	for _, a := range callArgs {
 		argv = append(argv, "-args", a)
 	}
 	argv = append(argv, "-gas-fee", n.gasFee, "-gas-wanted", strconv.FormatInt(n.gasWanted, 10),
@@ -291,14 +348,83 @@ func cmdAction(cmd string, args []string) error {
 	return c.Run()
 }
 
-// call formats a qeval expression with string arguments.
-func call(pkg, fn string, args ...string) string {
-	q := make([]string, len(args))
-	for i, a := range args {
-		q[i] = strconv.Quote(a)
+func hasFlag(args []string, name string) bool {
+	for _, a := range args {
+		if a == "-"+name || a == "--"+name || strings.HasPrefix(a, "-"+name+"=") || strings.HasPrefix(a, "--"+name+"=") {
+			return true
+		}
 	}
-	return pkg + "." + fn + "(" + strings.Join(q, ", ") + ")"
+	return false
 }
+
+// check refuses a message that does not carry exactly what was asked for,
+// so a wrong or hostile node cannot obtain a signature for another chain,
+// registry, action, realm, identity, deadline, key, recipient or amount.
+// The nonce is the only field taken from the node unchecked.
+func (m message) check(n netFlags, w want, deadline int64) error {
+	switch {
+	case m.chainID != n.chainID:
+		return fmt.Errorf("refusing to sign: message is for chain %q, want %q", m.chainID, n.chainID)
+	case m.realm != n.pqid:
+		return fmt.Errorf("refusing to sign: message names registry %q, want %q", m.realm, n.pqid)
+	case m.action != w.action:
+		return fmt.Errorf("refusing to sign: message is for action %q, want %q", m.action, w.action)
+	case m.caller != w.caller:
+		return fmt.Errorf("refusing to sign: message names caller realm %q, want %q", m.caller, w.caller)
+	case m.id != w.id:
+		return fmt.Errorf("refusing to sign: message is for identity %q, want %q", m.id, w.id)
+	case m.deadline != deadline:
+		return fmt.Errorf("refusing to sign: message has deadline %d, want %d", m.deadline, deadline)
+	case !bytes.Equal(m.payload, w.payload):
+		return fmt.Errorf("refusing to sign: payload %q is not the expected %q", m.payload, w.payload)
+	}
+	return nil
+}
+
+func (n netFlags) resolveDeadline() (int64, error) {
+	if n.deadline > 0 {
+		return n.deadline, nil
+	}
+	if n.ttl <= 0 {
+		return 0, errors.New("-ttl must be positive")
+	}
+	h, err := chainHeight(n.remote)
+	if err != nil {
+		return 0, fmt.Errorf("reading the chain height for -ttl (or pass -deadline): %v", err)
+	}
+	return h + n.ttl, nil
+}
+
+// chainHeight reads latest_block_height from the node's /status.
+func chainHeight(remote string) (int64, error) {
+	if !strings.Contains(remote, "://") {
+		remote = "http://" + remote
+	}
+	cl := &http.Client{Timeout: 10 * time.Second}
+	resp, err := cl.Get(strings.TrimSuffix(remote, "/") + "/status")
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	var st struct {
+		Result struct {
+			SyncInfo struct {
+				Height string `json:"latest_block_height"`
+			} `json:"sync_info"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&st); err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(st.Result.SyncInfo.Height, 10, 64)
+}
+
+// call formats a qeval expression; args are already Gno literals.
+func call(pkg, fn string, args ...string) string {
+	return pkg + "." + fn + "(" + strings.Join(args, ", ") + ")"
+}
+
+func q(s string) string { return strconv.Quote(s) }
 
 var qevalString = regexp.MustCompile(`(?m)^data: \("([A-Za-z0-9+/=]*)" string\)\s*$`)
 
@@ -318,11 +444,12 @@ func qeval(n netFlags, expr string) (string, error) {
 	return m[1], nil
 }
 
-// message is the decoded pqid/v1 message, for display and sanity checks.
+// message is the decoded pqid/v2 message, for display and checks.
 type message struct {
-	chainID, realm, action, caller, addr string
-	nonce                                uint64
-	payload                              []byte
+	chainID, realm, action, caller, id string
+	nonce                              uint64
+	deadline                           int64
+	payload                            []byte
 }
 
 func parseMessage(b []byte) (message, error) {
@@ -348,62 +475,57 @@ func parseMessage(b []byte) (message, error) {
 		}
 		fields[i] = f
 	}
+	var dl uint64
 	if err := binary.Read(r, binary.BigEndian, &m.nonce); err != nil {
 		return m, fmt.Errorf("malformed pqid message: %v", err)
+	}
+	if err := binary.Read(r, binary.BigEndian, &dl); err != nil || dl > 1<<62 {
+		return m, errors.New("malformed pqid message: bad deadline")
 	}
 	p, err := field()
 	if err != nil || r.Len() != 0 {
 		return m, errors.New("malformed pqid message: bad payload or trailing bytes")
 	}
-	m.chainID, m.realm, m.action, m.caller, m.addr = string(fields[0]), string(fields[1]), string(fields[2]), string(fields[3]), string(fields[4])
+	m.chainID, m.realm, m.action, m.caller, m.id = string(fields[0]), string(fields[1]), string(fields[2]), string(fields[3]), string(fields[4])
+	m.deadline = int64(dl)
 	m.payload = p
 	return m, nil
 }
 
-// expected is what the payload of a message must carry for a command.
-type expected struct {
-	param      string // bind, rotate: parameter set of the key being bound
-	pk         []byte // bind, rotate: that key
-	to, amount string // withdraw
-}
-
-// checkPayload refuses a message whose payload does not carry what the
-// command asked for, so a wrong or hostile node cannot get a signature for
-// another key, recipient or amount. For bind and rotate the payload is
-// lp(parameter set) || public key; for withdraw it is pqvault's
-// "withdraw|<to>|<amount>ugnot".
-func checkPayload(cmd string, payload []byte, want expected) error {
-	switch cmd {
-	case "bind", "rotate":
-		var b bytes.Buffer
-		var l [4]byte
-		binary.BigEndian.PutUint32(l[:], uint32(len(want.param)))
-		b.Write(l[:])
-		b.WriteString(want.param)
-		b.Write(want.pk)
-		if !bytes.Equal(payload, b.Bytes()) {
-			return errors.New("refusing to sign: payload does not carry the expected parameter set and public key")
-		}
-	case "withdraw":
-		p := string(payload)
-		if !strings.Contains(p, "|"+want.to+"|") || !strings.HasSuffix(p, "|"+want.amount+"ugnot") {
-			return fmt.Errorf("refusing to sign: payload %q does not name recipient %s and amount %s", p, want.to, want.amount)
-		}
-	case "revoke":
-		if len(payload) != 0 {
-			return errors.New("refusing to sign: revoke payload is not empty")
-		}
-	}
-	return nil
-}
-
 func (m message) describe() string {
 	payload := strconv.Quote(string(m.payload))
-	if m.action == "bind" || m.action == "rotate" {
+	switch m.action {
+	case "bind", "register", "rotate", "rotate-new":
 		payload = fmt.Sprintf("%d bytes (parameter set and public key)", len(m.payload))
 	}
-	return fmt.Sprintf("signing pqid/v1 message:\n  chain:   %s\n  registry: %s\n  action:  %s\n  caller:  %s\n  address: %s\n  nonce:   %d\n  payload: %s\n",
-		m.chainID, m.realm, m.action, m.caller, m.addr, m.nonce, payload)
+	return fmt.Sprintf("signing pqid/v2 message:\n  chain:    %s\n  registry: %s\n  action:   %s\n  caller:   %s\n"+
+		"  identity: %s\n  nonce:    %d\n  deadline: %d\n  payload:  %s\n",
+		m.chainID, m.realm, m.action, m.caller, m.id, m.nonce, m.deadline, payload)
+}
+
+// keyPayload is lp(parameter set) || pk, the payload of bind, register and
+// rotate.
+func keyPayload(param string, pk []byte) []byte {
+	var b bytes.Buffer
+	var l [4]byte
+	binary.BigEndian.PutUint32(l[:], uint32(len(param)))
+	b.Write(l[:])
+	b.WriteString(param)
+	b.Write(pk)
+	return b.Bytes()
+}
+
+// standaloneID is "pq1" + hex(SHA-256(lp("sequoia/id") || keyPayload)[:20]),
+// as in pqid; register checks that the realm derives the same.
+func standaloneID(param string, pk []byte) string {
+	var b bytes.Buffer
+	var l [4]byte
+	binary.BigEndian.PutUint32(l[:], uint32(len("sequoia/id")))
+	b.Write(l[:])
+	b.WriteString("sequoia/id")
+	b.Write(keyPayload(param, pk))
+	h := sha256.Sum256(b.Bytes())
+	return "pq1" + hex.EncodeToString(h[:20])
 }
 
 func paramID(name string) (slhdsa.ID, error) {
@@ -448,7 +570,7 @@ func loadKey(path string) (*key, error) {
 	return k, nil
 }
 
-// sign makes a randomized (hedged) SLH-DSA signature with context pqid/v1
+// sign makes a randomized (hedged) SLH-DSA signature with context pqid/v2
 // and checks it before returning.
 func (k *key) sign(msg []byte) ([]byte, error) {
 	sig, err := slhdsa.SignRandomized(&k.priv, rand.Reader, slhdsa.NewMessage(msg), []byte(sigContext))
