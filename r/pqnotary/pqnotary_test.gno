@@ -53,6 +53,13 @@ func TestAttest(cur realm, t *testing.T) {
 	testing.SetHeight(101)
 	Attest(cross(cur), e, h2, "", dl, sigOf(t, "erin_a1"))
 
+	// Each attestation keeps the nonce, epoch and deadline pqid verified,
+	// so the signed bytes can be rebuilt from the chain.
+	expectDigest(t, AttestationMessage(0), "erin_a0")
+	expectDigest(t, AttestationMessage(1), "k4_a0")
+	expectDigest(t, AttestationMessage(2), "erin_a1")
+	uassert.PanicsContains(t, cur, "no attestation 3", func() { AttestationMessage(3) })
+
 	doc := Render("hash/" + h1)
 	uassert.Equal(t, 2, strings.Count(doc, "\n| 100 |"))
 	for _, s := range []string{"[" + pqid.ShortID(sa) + "](/r/slhgno/pqnotary:id/" + sa + ")", pqid.KeyID(k1), pqid.KeyID(k4), `draft \| v1 \*final\* \<b\>x\</b\> \[l\]\(https://e\.x\)`} {

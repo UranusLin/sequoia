@@ -132,6 +132,7 @@ func renderIdentity(id string) string {
 	b.WriteString("| key ID | `" + KeyID(rec.pk) + "` |\n")
 	b.WriteString("| public key (base64) | `" + encodeB64(rec.pk) + "` |\n")
 	b.WriteString("| epoch (rotations) | " + strconv.FormatUint(rec.epoch, 10) + " |\n")
+	b.WriteString("| current key active since height | " + strconv.FormatInt(rec.keySince, 10) + " |\n")
 	b.WriteString("| registry nonce (rotate, revoke) | " + strconv.FormatUint(rec.nonce, 10) + " |\n")
 	b.WriteString("| created at height | " + strconv.FormatInt(rec.createdAt, 10) + " |\n")
 	b.WriteString("| last change at height | " + strconv.FormatInt(rec.updatedAt, 10) + " |\n")
@@ -150,6 +151,24 @@ func renderIdentity(id string) string {
 		if rec.realms.Size() > maxRealms {
 			b.WriteString("\nFirst " + strconv.Itoa(maxRealms) + " of " + strconv.Itoa(rec.realms.Size()) +
 				" realms; query `RealmNonceOf` for the others.\n")
+		}
+		b.WriteString("\n")
+	}
+	if rec.keys != nil {
+		b.WriteString("## Earlier keys\n\n")
+		b.WriteString("Every key this identity held before, so signatures made at those epochs can still be ")
+		b.WriteString("re-verified (`KeyAt`, `AuthorizedMessage`).\n\n")
+		b.WriteString("| epoch | parameter set | key ID | public key (base64) | active from height |\n|---|---|---|---|---|\n")
+		rec.keys.ReverseIterateByOffset(0, maxRealms, func(k string, v any) bool {
+			pk := v.(*pastKey)
+			e, _ := strconv.Atoi(k)
+			b.WriteString("| " + strconv.Itoa(e) + " | " + pk.paramSet + " | `" + KeyID(pk.pk) + "` | `" +
+				encodeB64(pk.pk) + "` | " + strconv.FormatInt(pk.since, 10) + " |\n")
+			return false
+		})
+		if rec.keys.Size() > maxRealms {
+			b.WriteString("\nLatest " + strconv.Itoa(maxRealms) + " of " + strconv.Itoa(rec.keys.Size()) +
+				" earlier keys; query `KeyAt` for the others.\n")
 		}
 		b.WriteString("\n")
 	}

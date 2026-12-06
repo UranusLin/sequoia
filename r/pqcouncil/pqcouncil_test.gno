@@ -50,7 +50,7 @@ func TestCouncil(cur realm, t *testing.T) {
 	uassert.False(t, IsConfirmed(0, e))
 	c0 := Render("council/0")
 	for _, s := range []string{"unconfirmed (0 of 3 members confirmed)", "Listing is not consent",
-		"| [" + pqid.ShortID(sa) + "](/r/slhgno/pqid:" + sa + ") | active | no: listed, has not signed for this council |"} {
+		"| [" + sa + "](/r/slhgno/pqid:" + sa + ") | active | no: listed, has not signed for this council |"} {
 		uassert.True(t, strings.Contains(c0, s), "council page lacks "+s)
 	}
 
@@ -129,10 +129,10 @@ func TestCouncil(cur realm, t *testing.T) {
 
 	page := Render("0")
 	for _, s := range []string{
-		"| [" + pqid.ShortID(e) + "](/r/slhgno/pqid:" + e + ") | `" + pqid.KeyID(k1) + "` |",
-		"| [" + pqid.ShortID(sa) + "](/r/slhgno/pqid:" + sa + ") | `" + pqid.KeyID(k4) + "` |",
-		"| [" + pqid.ShortID(f) + "](/r/slhgno/pqid:" + f + ") |  |",
-		"Proposed by [" + pqid.ShortID(e) + "]",
+		"| [" + e + "](/r/slhgno/pqid:" + e + ") | `" + pqid.KeyID(k1) + "` |",
+		"| [" + sa + "](/r/slhgno/pqid:" + sa + ") | `" + pqid.KeyID(k4) + "` |",
+		"| [" + f + "](/r/slhgno/pqid:" + f + ") |  |",
+		"Proposed by [" + e + "]",
 		`Adopt SLH\-DSA | for the treasury \*now\*`} {
 		uassert.True(t, strings.Contains(page, s), "proposal page lacks "+s)
 	}

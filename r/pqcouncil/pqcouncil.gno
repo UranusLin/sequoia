@@ -111,7 +111,7 @@ func Propose(cur realm, c int, id string, text string, deadline int64, sig []byt
 	if !contains(cl.members, id) {
 		panic("pqcouncil: " + quote(id) + " is not a member of council " + strconv.Itoa(c))
 	}
-	_, key := pqid.Authorize(cross(cur), id, deadline, payload, sig)
+	_, _, key := pqid.Authorize(cross(cur), id, deadline, payload, sig)
 
 	n := proposals.Size()
 	h := runtime.ChainHeight()
@@ -137,7 +137,7 @@ func Approve(cur realm, c int, p int, id string, deadline int64, sig []byte) {
 	if pr.approvals.Has(id) {
 		panic("pqcouncil: " + id + " already approved")
 	}
-	_, key := pqid.Authorize(cross(cur), id, deadline, approvePayload(c, p, pr.text), sig)
+	_, _, key := pqid.Authorize(cross(cur), id, deadline, approvePayload(c, p, pr.text), sig)
 	chain.Emit("PQApprove", "council", strconv.Itoa(c), "proposal", strconv.Itoa(p), "id", id, "key", key)
 	record(cl, pr, id, key)
 }

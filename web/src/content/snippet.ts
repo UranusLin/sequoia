@@ -12,4 +12,4 @@ func DigestDoThing(id string, arg string, deadline int64) string {
 	return pqid.DigestAuthorize("gno.land/r/you/realm", id, deadline, "do-thing|"+arg)
 }`;
 
-export const authorizeSignature = `func Authorize(cur realm, id string, deadline int64, payload string, sig []byte) (nonce uint64, keyID string)`;
+export const authorizeSignature = `func Authorize(cur realm, id string, deadline int64, payload string, sig []byte) (nonce uint64, epoch uint64, keyID string)`;

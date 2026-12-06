@@ -29,6 +29,16 @@ import (
 	"gno.land/p/nt/avl/v0"
 )
 
+// pastKey is a key the identity held before a rotation: the key of one
+// epoch. With it, anyone holding a signature from that epoch (from the
+// transaction in its block) can rebuild the signed bytes and re-verify it
+// after the identity has rotated (see AuthorizedMessage).
+type pastKey struct {
+	paramSet string
+	pk       []byte
+	since    int64 // height at which it became active
+}
+
 // record is the state kept for one identity.
 type record struct {
 	kind      string
@@ -37,6 +47,8 @@ type record struct {
 	nonce     uint64    // registry counter: next nonce for rotate and revoke
 	epoch     uint64    // number of rotations; signed in every message, never decreases
 	realms    *avl.Tree // caller realm path -> uint64, next Authorize nonce
+	keys      *avl.Tree // epochKey(e) -> *pastKey, every key before the current one; nil until the first rotation
+	keySince  int64     // height at which the current key became active
 	createdAt int64
 	updatedAt int64
 	uses      uint64 // successful Authorize calls
@@ -109,6 +121,7 @@ func create(kind, id, action, paramSet string, pk []byte, deadline int64, sig []
 		paramSet:  paramSet,
 		pk:        clone(pk),
 		realms:    avl.NewTree(),
+		keySince:  h,
 		createdAt: h,
 		updatedAt: h,
 	})
@@ -150,15 +163,21 @@ func Rotate(cur realm, id string, newParamSet string, newPk []byte, deadline int
 
 	used := rec.nonce
 	old := KeyID(rec.pk)
+	h := runtime.ChainHeight()
+	if rec.keys == nil {
+		rec.keys = avl.NewTree()
+	}
+	rec.keys.Set(epochKey(rec.epoch), &pastKey{paramSet: rec.paramSet, pk: rec.pk, since: rec.keySince})
 	rec.nonce++
 	rec.epoch++
 	rec.paramSet = newParamSet
 	rec.pk = clone(newPk)
-	rec.updatedAt = runtime.ChainHeight()
+	rec.keySince = h
+	rec.updatedAt = h
 	nRotations++
 	logEvent(ActionRotate, id, "", used, KeyID(newPk))
 	chain.Emit("PQRotate", "id", id, "old_key", old, "new_key", KeyID(newPk),
-		"nonce", strconv.FormatUint(used, 10))
+		"nonce", strconv.FormatUint(used, 10), "epoch", strconv.FormatUint(rec.epoch, 10))
 }
 
 // Revoke permanently disables identity id. sig must be by the current key
@@ -192,9 +211,13 @@ func Revoke(cur realm, id string, deadline int64, sig []byte) {
 // realm is useless in any other and activity in one realm does not move
 // another realm's nonce. Only non-ephemeral realms may call it.
 //
-// It returns the nonce that was consumed and the ID of the key that signed.
-// On any failure it panics, which aborts the caller's transaction.
-func Authorize(cur realm, id string, deadline int64, payload string, sig []byte) (uint64, string) {
+// It returns the nonce that was consumed, the epoch the signature named and
+// the ID of the key that signed, and emits them in its event. A realm that
+// stores these with the deadline and payload lets anyone rebuild the signed
+// bytes later with AuthorizedMessage and re-verify the signature from the
+// transaction, even after the identity has rotated. On any failure it
+// panics, which aborts the caller's transaction.
+func Authorize(cur realm, id string, deadline int64, payload string, sig []byte) (nonce uint64, epoch uint64, keyID string) {
 	caller := cur.Previous()
 	if !caller.IsCode() || caller.IsEphemeral() {
 		panic("pqid: Authorize must be called by a realm")
@@ -206,7 +229,7 @@ func Authorize(cur realm, id string, deadline int64, payload string, sig []byte)
 	rec := mustActive(id)
 	checkSigLen(rec.paramSet, sig)
 	checkDeadline(deadline)
-	nonce := realmNonce(rec, callerPath)
+	nonce = realmNonce(rec, callerPath)
 	msg := encodeMessage(ActionAuthorize, callerPath, id, rec.epoch, keyHash(rec.pk), nonce, deadline, []byte(payload))
 	if !verify(rec.paramSet, rec.pk, msg, sig) {
 		panic("pqid: invalid signature for " + callerPath)
@@ -216,11 +239,12 @@ func Authorize(cur realm, id string, deadline int64, payload string, sig []byte)
 	rec.uses++
 	rec.updatedAt = runtime.ChainHeight()
 	nAuthorizations++
-	key := KeyID(rec.pk)
-	logEvent(ActionAuthorize, id, callerPath, nonce, key)
-	chain.Emit("PQAuthorize", "id", id, "realm", callerPath, "key", key,
-		"nonce", strconv.FormatUint(nonce, 10))
-	return nonce, key
+	keyID = KeyID(rec.pk)
+	logEvent(ActionAuthorize, id, callerPath, nonce, keyID)
+	chain.Emit("PQAuthorize", "id", id, "realm", callerPath, "key", keyID,
+		"nonce", strconv.FormatUint(nonce, 10), "epoch", strconv.FormatUint(rec.epoch, 10),
+		"deadline", strconv.FormatInt(deadline, 10))
+	return nonce, rec.epoch, keyID
 }
 
 // Read-only helpers. They are plain functions, callable from other realms
@@ -262,6 +286,60 @@ func KeyOf(id string) (string, string) {
 		return "", ""
 	}
 	return rec.paramSet, encodeB64(rec.pk)
+}
+
+// KeyStateOf returns whether id is active, its epoch and the ID of its
+// current key (KeyID). Realms pass it to p/pqadmin, which uses it to tell
+// whether the identity that made an offer still holds the key it signed
+// with.
+func KeyStateOf(id string) (active bool, epoch uint64, keyID string) {
+	rec, ok := records.Get(id).(*record)
+	if !ok {
+		return false, 0, ""
+	}
+	return !rec.revoked, rec.epoch, KeyID(rec.pk)
+}
+
+// KeyAt returns the parameter set and base64 public key that id held at
+// epoch, and the height at which that key became active. Every key an
+// identity has held is kept, so a signature made at any past epoch can be
+// re-verified. Unknown identities and future epochs give "", "", 0.
+func KeyAt(id string, epoch uint64) (paramSet string, pkB64 string, since int64) {
+	param, pk, since := keyAt(id, epoch)
+	if pk == nil {
+		return "", "", 0
+	}
+	return param, encodeB64(pk), since
+}
+
+func keyAt(id string, epoch uint64) (string, []byte, int64) {
+	rec, ok := records.Get(id).(*record)
+	switch {
+	case !ok || epoch > rec.epoch:
+		return "", nil, 0
+	case epoch == rec.epoch:
+		return rec.paramSet, rec.pk, rec.keySince
+	}
+	k := rec.keys.Get(epochKey(epoch)).(*pastKey)
+	return k.paramSet, k.pk, k.since
+}
+
+// AuthorizedMessage returns, base64-encoded, the message that the key of id
+// at epoch signed for an Authorize by callerRealm with this nonce, deadline
+// and payload: the fields a realm stores from Authorize's return values. It
+// is a pure rebuild for re-verification. It does not check that such an
+// authorisation happened, nor the deadline (which has usually passed). The
+// chain ID is the current one. It panics if id has no key at epoch.
+func AuthorizedMessage(callerRealm string, id string, epoch uint64, nonce uint64, deadline int64, payload string) string {
+	if callerRealm == "" {
+		panic("pqid: caller realm path is required")
+	}
+	kindOf(id)
+	_, pk, _ := keyAt(id, epoch)
+	if pk == nil {
+		panic("pqid: " + id + " has no key at epoch " + strconv.FormatUint(epoch, 10))
+	}
+	return encodeB64(encodeMessage(ActionAuthorize, callerRealm, id, epoch, keyHash(pk), nonce, deadline, []byte(payload)))
 }
 
 // NonceOf returns the registry counter of id: the nonce the next Rotate or
@@ -393,6 +471,16 @@ func mustActive(id string) *record {
 		panic("pqid: identity " + id + " was revoked")
 	}
 	return rec
+}
+
+// epochKey is the history key of an epoch: 20 decimal digits, so the tree
+// iterates in epoch order.
+func epochKey(e uint64) string {
+	s := strconv.FormatUint(e, 10)
+	for len(s) < 20 {
+		s = "0" + s
+	}
+	return s
 }
 
 func clone(b []byte) []byte {

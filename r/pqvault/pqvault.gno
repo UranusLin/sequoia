@@ -85,7 +85,7 @@ func Withdraw(cur realm, id string, to address, amount int64, deadline int64, si
 
 	// Panics, and so aborts the whole transaction, unless the identity's
 	// key signed this payload for this realm at its current nonce here.
-	nonce, key := pqid.Authorize(cross(cur), id, deadline, payload, sig)
+	nonce, epoch, key := pqid.Authorize(cross(cur), id, deadline, payload, sig)
 
 	// Update state before moving coins.
 	if bal == amount {
@@ -98,7 +98,8 @@ func Withdraw(cur realm, id string, to address, amount int64, deadline int64, si
 	nWithdrawals++
 	logEntry("withdraw", id, to, amount, key, nonce)
 	chain.Emit("PQWithdraw", "id", id, "to", string(to),
-		"amount", strconv.FormatInt(amount, 10)+denom, "key", key, "nonce", strconv.FormatUint(nonce, 10))
+		"amount", strconv.FormatInt(amount, 10)+denom, "key", key, "nonce", strconv.FormatUint(nonce, 10),
+		"epoch", strconv.FormatUint(epoch, 10))
 
 	b := banker.NewBanker(banker.BankerTypeRealmSend, cur)
 	b.SendCoins(cur.Address(), to, chain.Coins{chain.NewCoin(denom, amount)})

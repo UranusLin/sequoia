@@ -22,13 +22,15 @@ const (
 // the realm's own, so pqid sees this realm as the caller for both.
 var ops *pqadmin.Admin
 
-func initOps(cur realm, id string) { ops = pqadmin.New("operator", id, pqid.IsActive) }
+func initOps(cur realm, id string) { ops = pqadmin.New("operator", id, pqid.KeyStateOf) }
 
 func offerOps(cur realm, newID string, deadline int64, sig []byte) {
-	ops.Offer(auth(cur), pqid.IsActive, newID, deadline, sig)
+	ops.Offer(auth(cur), pqid.KeyStateOf, newID, deadline, sig)
 }
 
-func acceptOps(cur realm, deadline int64, sig []byte) { ops.Accept(auth(cur), deadline, sig) }
+func acceptOps(cur realm, deadline int64, sig []byte) {
+	ops.Accept(auth(cur), pqid.KeyStateOf, deadline, sig)
+}
 
 // TestInit: before Init there is no admin; only the deploying account may
 // call Init, directly, once, with an active identity.
@@ -147,6 +149,12 @@ func TestAdminThroughP(cur realm, t *testing.T) {
 
 	OfferAdmin(cross(cur), sa, dl, sigOf(t, "erin_offer4"))
 	expectDigest(t, DigestAcceptAdmin(dl), "k4_accept0")
+	// k4's acceptance signed for offer 1 (cancelled) does not complete offer
+	// 2, although k4's nonce here has not moved.
+	uassert.Equal(t, uint64(0), pqid.RealmNonceOf(sa, selfPath))
+	uassert.AbortsContains(t, cur, "invalid signature", func() {
+		AcceptAdmin(cross(cur), dl, sigOf(t, "k4_accept0_offer1"))
+	})
 	uassert.AbortsContains(t, cur, "invalid signature", func() {
 		AcceptAdmin(cross(cur), dl, sigOf(t, "k4_accept0_ops")) // k4's acceptance of the operator role
 	})
@@ -172,10 +180,62 @@ func TestAdminThroughP(cur realm, t *testing.T) {
 
 	// Render escapes everything, including what the admin set.
 	page := Render("")
-	uassert.True(t, strings.Contains(page, "| admin | "+sa+" |"), "admin row")
-	uassert.True(t, strings.Contains(page, "| pending admin | none |"), "pending row")
+	uassert.True(t, strings.Contains(page, "| admin (full ID) | "+sa+" |"), "admin row")
+	uassert.True(t, strings.Contains(page, "| pending admin (full ID) | none |"), "pending row")
 	uassert.True(t, strings.Contains(page, `| message | new \*admin\* \<b\>x\</b\> \| \[l\]\(https://e\.x\) |`), "message row")
 	for _, raw := range []string{"<b>", "*admin*", "](https://e.x)", "| [l]"} {
 		uassert.False(t, strings.Contains(page, raw), "rendered raw: "+raw)
 	}
+}
+
+// TestOfferBoundToKey: an offer is bound to the key that signed it. After
+// the offering admin rotates or revokes, the offered identity's acceptance,
+// otherwise valid, is refused; so is one after the offer expired. This is
+// the stolen-key case: whoever signed an offer with the admin's key cannot
+// have it accepted after the owner rotated that key away. Runs after
+// TestAdminThroughP (k4 is the admin).
+func TestOfferBoundToKey(cur realm, t *testing.T) {
+	testing.SetHeight(100)
+	param, k5 := keyOf(t, "k5")
+	e, sa := string(erin), fxKeys["k4"].id
+	testing.SetRealm(testing.NewUserRealm(mallory))
+
+	// Offer 3, signed by k4 at epoch 0. Then k4 rotates to k5.
+	OfferAdmin(cross(cur), e, dl, sigOf(t, "k4_offer2_erin"))
+	to, seq, by, epoch, _, expires, status := PendingOffer()
+	uassert.Equal(t, e, to)
+	uassert.Equal(t, uint64(3), seq)
+	uassert.Equal(t, sa, by)
+	uassert.Equal(t, uint64(0), epoch)
+	uassert.Equal(t, int64(100+pqadmin.OfferWindow), expires)
+	uassert.Equal(t, "", status)
+	expectDigest(t, DigestAcceptAdmin(dl), "erin_accept5_offer3")
+	pqid.Rotate(cross(cur), sa, param, k5, dl, sigOf(t, "k4_rotate"), sigOf(t, "k4_rotate_new"))
+	uassert.AbortsContains(t, cur, "has rotated its key since the offer; the offer is void", func() {
+		AcceptAdmin(cross(cur), dl, sigOf(t, "erin_accept5_offer3"))
+	})
+	uassert.PanicsContains(t, cur, "the offer is void", func() { DigestAcceptAdmin(dl) })
+	uassert.True(t, strings.Contains(Render(""), "cannot be accepted: the offering admin"), "void offer shown")
+	uassert.Equal(t, sa, mustAdmin().ID())
+
+	// Offer 4, signed with k5; refused once it has expired.
+	OfferAdmin(cross(cur), e, dl, sigOf(t, "k4_offer3_erin"))
+	_, seq, _, epoch, _, _, _ = PendingOffer()
+	uassert.Equal(t, uint64(4), seq)
+	uassert.Equal(t, uint64(1), epoch)
+	testing.SetHeight(100 + pqadmin.OfferWindow + 1)
+	uassert.AbortsContains(t, cur, "the offer expired at height 28900", func() {
+		AcceptAdmin(cross(cur), 100+pqadmin.OfferWindow+50, sigOf(t, "erin_accept5_offer4"))
+	})
+	testing.SetHeight(100)
+
+	// Offer 5; then k4 revokes its identity: refused.
+	OfferAdmin(cross(cur), e, dl, sigOf(t, "k4_offer4_erin"))
+	expectDigest(t, DigestAcceptAdmin(dl), "erin_accept5_offer5")
+	pqid.Revoke(cross(cur), sa, dl, sigOf(t, "k4_revoke"))
+	uassert.AbortsContains(t, cur, "is no longer active; the offer is void", func() {
+		AcceptAdmin(cross(cur), dl, sigOf(t, "erin_accept5_offer5"))
+	})
+	uassert.Equal(t, sa, mustAdmin().ID())
+	uassert.Equal(t, uint64(5), pqid.RealmNonceOf(e, selfPath)) // erin's nonce never moved
 }

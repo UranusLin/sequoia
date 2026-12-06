@@ -29,12 +29,15 @@ func Render(path string) string {
 		b.WriteString("No posts here.\n")
 		return b.String()
 	}
-	b.WriteString("| height | author | key ID | text |\n|---|---|---|---|\n")
+	b.WriteString("| height | author (abbreviated; the link has the full ID) | key ID | text | post |\n|---|---|---|---|---|\n")
 	for _, it := range page.Items {
 		p := it.Value.(*post)
+		n, _ := strconv.Atoi(it.Key)
 		b.WriteString("| " + strconv.FormatInt(p.height, 10) + " | [" + pqid.ShortID(p.id) + "](" + gnoweb(pqid.RealmPath()) + ":" +
-			p.id + ") | `" + p.key + "` | " + sanitize.TableCell(p.text) + " |\n")
+			p.id + ") | `" + p.key + "` | " + sanitize.TableCell(p.text) + " | " + strconv.Itoa(n) + " |\n")
 	}
+	b.WriteString("\n`PostMessage(<post>)` returns the exact bytes a post's author signed; the signature is in the ")
+	b.WriteString("post's transaction, in the block at its height.\n")
 	b.WriteString("\n" + page.Picker(path) + "\n")
 	return b.String()
 }

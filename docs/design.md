@@ -169,7 +169,7 @@ own crossing function:
 
 ```go
 func auth(cur realm) pqadmin.AuthorizeFunc {
-	return func(id string, deadline int64, payload string, sig []byte) (uint64, string) {
+	return func(id string, deadline int64, payload string, sig []byte) (uint64, uint64, string) {
 		return pqid.Authorize(cross(cur), id, deadline, payload, sig)
 	}
 }

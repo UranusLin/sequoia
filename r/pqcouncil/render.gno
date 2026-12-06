@@ -163,9 +163,11 @@ func councilState(cl *council) string {
 		" members confirmed)"
 }
 
-// memberLink is the abbreviated ID linking to the identity's pqid page.
+// memberLink is the full ID, linking to the identity's pqid page. Members
+// hold authority, so their IDs are never abbreviated (an abbreviation can be
+// ground to look like another).
 func memberLink(id string) string {
-	return "[" + pqid.ShortID(id) + "](" + gnoweb(pqid.RealmPath()) + ":" + id + ")"
+	return "[" + id + "](" + gnoweb(pqid.RealmPath()) + ":" + id + ")"
 }
 
 func link(arg string) string { return gnoweb(selfPath) + ":" + arg }

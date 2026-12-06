@@ -45,9 +45,9 @@ func Render(path string) string {
 	if len(page.Items) == 0 {
 		b.WriteString("None on this page.\n\n")
 	} else {
-		b.WriteString("| identity | balance | pqid status |\n|---|---|---|\n")
+		b.WriteString("| identity (full ID) | balance | pqid status |\n|---|---|---|\n")
 		for _, it := range page.Items {
-			b.WriteString("| [" + pqid.ShortID(it.Key) + "](" + webPath(it.Key) + ") | " + amt(it.Value.(int64)) + " | " +
+			b.WriteString("| [" + it.Key + "](" + webPath(it.Key) + ") | " + amt(it.Value.(int64)) + " | " +
 				pqid.Status(it.Key) + " |\n")
 		}
 		b.WriteString("\n" + page.Picker(path) + "\n\n")
@@ -90,7 +90,7 @@ func writeHistory(b *strings.Builder, only string) {
 			continue
 		}
 		if n == 0 {
-			b.WriteString("| height | kind | identity | from / to | amount | authorised by key | nonce |\n|---|---|---|---|---|---|---|\n")
+			b.WriteString("| height | kind | identity (full ID) | from / to | amount | authorised by key | nonce |\n|---|---|---|---|---|---|---|\n")
 		}
 		n++
 		key, nonce := "-", "-"
@@ -98,7 +98,7 @@ func writeHistory(b *strings.Builder, only string) {
 			key = "`" + e.key + "`"
 			nonce = strconv.FormatUint(e.nonce, 10)
 		}
-		b.WriteString("| " + strconv.FormatInt(e.height, 10) + " | " + e.kind + " | [" + pqid.ShortID(e.id) + "](" + webPath(e.id) + ") | " +
+		b.WriteString("| " + strconv.FormatInt(e.height, 10) + " | " + e.kind + " | [" + e.id + "](" + webPath(e.id) + ") | " +
 			string(e.other) + " | " + amt(e.amount) + " | " + key + " | " + nonce + " |\n")
 	}
 	if n == 0 {

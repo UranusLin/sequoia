@@ -20,12 +20,18 @@ import (
 // MaxNote bounds the short note stored with an attestation, in bytes.
 const MaxNote = 140
 
+// attestation keeps what pqid verified (nonce, epoch, key ID) and the
+// deadline, so AttestationMessage can rebuild the signed bytes later; the
+// signature itself is in the transaction, in the block at height.
 type attestation struct {
-	id     string
-	key    string // pqid key ID that signed
-	height int64
-	hash   string // 64 lower-case hex digits
-	note   string
+	id       string
+	key      string // pqid key ID that signed
+	height   int64
+	hash     string // 64 lower-case hex digits
+	note     string
+	nonce    uint64 // this realm's pqid nonce for id that the signature used
+	epoch    uint64 // id's epoch when it signed
+	deadline int64  // the signed deadline
 }
 
 var (
@@ -46,9 +52,10 @@ func init(cur realm) {
 // submit it.
 func Attest(cur realm, id string, docHash string, note string, deadline int64, sig []byte) {
 	payload := attestPayload(docHash, note)
-	_, key := pqid.Authorize(cross(cur), id, deadline, payload, sig)
+	nonce, epoch, key := pqid.Authorize(cross(cur), id, deadline, payload, sig)
 
-	a := &attestation{id: id, key: key, height: runtime.ChainHeight(), hash: docHash, note: note}
+	a := &attestation{id: id, key: key, height: runtime.ChainHeight(), hash: docHash, note: note,
+		nonce: nonce, epoch: epoch, deadline: deadline}
 	seq := seqKey(all.Size())
 	all.Set(seq, a)
 	index(byHash, docHash, seq, a)
@@ -60,6 +67,19 @@ func Attest(cur realm, id string, docHash string, note string, deadline int64, s
 // Attest(id, docHash, note, deadline).
 func DigestAttest(id string, docHash string, note string, deadline int64) string {
 	return pqid.DigestAuthorize(selfPath, id, deadline, attestPayload(docHash, note))
+}
+
+// AttestationMessage returns, base64-encoded, the exact message the
+// identity's key signed for attestation n (0 for the first), rebuilt by
+// pqid from the stored nonce, epoch, deadline, hash and note, even after the
+// identity has rotated. With the signature from the attestation's
+// transaction (in the block at its height), anyone can re-verify it.
+func AttestationMessage(n int) string {
+	a, ok := all.Get(seqKey(n)).(*attestation)
+	if !ok {
+		panic("pqnotary: no attestation " + strconv.Itoa(n))
+	}
+	return pqid.AuthorizedMessage(selfPath, a.id, a.epoch, a.nonce, a.deadline, "attest|"+a.hash+"|"+a.note)
 }
 
 // attestPayload returns "attest|<hash>|<note>". The hash has a fixed length

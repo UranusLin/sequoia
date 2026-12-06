@@ -71,10 +71,13 @@ func Bind(cur realm, paramSet string, pk []byte, deadline int64, sig []byte)
 func Register(cur realm, paramSet string, pk []byte, deadline int64, sig []byte) string
 func Rotate(cur realm, id, newParamSet string, newPk []byte, deadline int64, sig, newSig []byte)
 func Revoke(cur realm, id string, deadline int64, sig []byte)
-func Authorize(cur realm, id string, deadline int64, payload string, sig []byte) (nonce uint64, keyID string)
+func Authorize(cur realm, id string, deadline int64, payload string, sig []byte) (nonce uint64, epoch uint64, keyID string)
 
 func Status(id) string; IsActive(id) bool; KindOf(id) string; KeyOf(id) (param, pkB64 string)
 func EpochOf(id) uint64; NonceOf(id) uint64; RealmNonceOf(id, realm) uint64; DeadlineWindow() int64
+func KeyStateOf(id) (active bool, epoch uint64, keyID string)              // for p/pqadmin
+func KeyAt(id, epoch) (param, pkB64 string, since int64)                     // every key ever held
+func AuthorizedMessage(realm, id, epoch, nonce, deadline, payload) string    // rebuild a past message
 func StandaloneID(param, pkB64) string; ShortID(id) string; KeyID(pk) string
 func DigestBind / DigestRegister / DigestRotate / DigestRotateNew / DigestRevoke / DigestAuthorize
 ```

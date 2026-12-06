@@ -52,8 +52,18 @@ func TestPost(cur realm, t *testing.T) {
 	uassert.AbortsContains(t, cur, "invalid signature", func() { Post(cross(cur), e, text0, dl, p0) }) // replay
 	Post(cross(cur), e, "second", dl, p1)
 
+	// Each post keeps the nonce, epoch and deadline pqid verified, so the
+	// signed bytes can be rebuilt from the chain: here they equal the
+	// fixtures' messages, which the fixtures' signatures verify.
+	uassert.Equal(t, 3, PostCount())
+	expectDigest(t, PostMessage(0), "erin_p0")
+	expectDigest(t, PostMessage(1), "k4_p0")
+	expectDigest(t, PostMessage(2), "erin_p1")
+	uassert.PanicsContains(t, cur, "no post 3", func() { PostMessage(3) })
+
 	page := Render("")
 	uassert.Equal(t, 3, strings.Count(page, "\n| 1"))
+	uassert.True(t, strings.Contains(page, "| second | 2 |"), "post number column")
 	uassert.True(t, strings.Index(page, "second") < strings.Index(page, "standalone"), "newest first")
 	uassert.True(t, strings.Contains(page, `\# hi \<script\>x\</script\> \*\*pq\*\* \| col`), "text not escaped")
 	for _, raw := range []string{"<script>", "**pq**", "\n# hi", "** | col"} {

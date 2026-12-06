@@ -228,6 +228,9 @@ const (
 	// deadline exactly that far above testHeight.
 	maxWindow  = 28800
 	testHeight = 100
+	// lateDeadline is valid at testHeight + pqadmin.OfferWindow + 1, the
+	// first height at which an offer made at testHeight has expired.
+	lateDeadline = testHeight + 28800 + 50
 )
 
 func main() {
@@ -343,14 +346,30 @@ func main() {
 	c.authorize("erin_offer1_ops", "k1", config, "erin", 0, 1, dl, "admin-offer|operator|"+k4)
 	c.authorize("erin_offer1", "k1", config, "erin", 0, 1, dl, "admin-offer|config|"+k4)
 	c.authorize("erin_offer2", "k1", config, "erin", 0, 2, dl, "admin-offer|config|"+k4)
-	c.authorize("k4_cancel0", "k4", config, "sa:k4", 0, 0, dl, "admin-cancel|config|"+k4)
-	c.authorize("erin_cancel3", "k1", config, "erin", 0, 3, dl, "admin-cancel|config|"+k4)
+	// Cancel and accept name the offer's sequence number: erin's first offer
+	// to k4 is 1 (cancelled), her second is 2 (accepted). k4_accept0_offer1
+	// is k4's acceptance signed while offer 1 was pending, refused for 2.
+	c.authorize("k4_cancel0", "k4", config, "sa:k4", 0, 0, dl, "admin-cancel|config|"+k4+"|1")
+	c.authorize("erin_cancel3", "k1", config, "erin", 0, 3, dl, "admin-cancel|config|"+k4+"|1")
 	c.authorize("erin_offer4", "k1", config, "erin", 0, 4, dl, "admin-offer|config|"+k4)
-	c.authorize("k4_accept0_ops", "k4", config, "sa:k4", 0, 0, dl, "admin-accept|operator|"+erin)
-	c.authorize("k4_accept0_from_frank", "k4", config, "sa:k4", 0, 0, dl, "admin-accept|config|"+addrs["frank"])
-	c.authorize("k4_accept0", "k4", config, "sa:k4", 0, 0, dl, "admin-accept|config|"+erin)
+	c.authorize("k4_accept0_offer1", "k4", config, "sa:k4", 0, 0, dl, "admin-accept|config|"+erin+"|1")
+	c.authorize("k4_accept0_ops", "k4", config, "sa:k4", 0, 0, dl, "admin-accept|operator|"+erin+"|2")
+	c.authorize("k4_accept0_from_frank", "k4", config, "sa:k4", 0, 0, dl, "admin-accept|config|"+addrs["frank"]+"|2")
+	c.authorize("k4_accept0", "k4", config, "sa:k4", 0, 0, dl, "admin-accept|config|"+erin+"|2")
 	c.authorize("erin_set5", "k1", config, "erin", 0, 5, dl, "admin|config|set-message|old admin")
 	c.authorize("k4_set1", "k4", config, "sa:k4", 0, 1, dl, "admin|config|set-message|new *admin* <b>x</b> | [l](https://e.x)")
+	// Offers bound to the offering key. k4 (admin now) offers the role to
+	// erin (offer 3), then rotates k4 -> k5: erin's acceptance is refused.
+	// k4 offers again with k5 (offer 4), which expires; then once more
+	// (offer 5) and revokes: refused again.
+	c.authorize("k4_offer2_erin", "k4", config, "sa:k4", 0, 2, dl, "admin-offer|config|"+erin)
+	c.authorize("erin_accept5_offer3", "k1", config, "erin", 0, 5, dl, "admin-accept|config|"+k4+"|3")
+	c.rotate("k4_rotate", "k4", "sa:k4", 0, 0, dl, "k5")
+	c.authorize("k4_offer3_erin", "k5", config, "sa:k4", 1, 3, dl, "admin-offer|config|"+erin)
+	c.authorize("erin_accept5_offer4", "k1", config, "erin", 0, 5, lateDeadline, "admin-accept|config|"+k4+"|4")
+	c.authorize("k4_offer4_erin", "k5", config, "sa:k4", 1, 4, dl, "admin-offer|config|"+erin)
+	c.revoke("k4_revoke", "k5", "sa:k4", 1, 1, dl)
+	c.authorize("erin_accept5_offer5", "k1", config, "erin", 0, 5, dl, "admin-accept|config|"+k4+"|5")
 	write(filepath.Join(*root, "r/pqconfig/fixtures_test.gno"), "pqconfig", *chainID, keys, c.out)
 
 	// r/pqcouncil fixtures: council 0 = erin, frank, k4 (2 of 3); council 1

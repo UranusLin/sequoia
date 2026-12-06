@@ -215,14 +215,17 @@ func KeyID(pk []byte) string {
 	return hex.EncodeToString(keyHash(pk)[:8])
 }
 
-// ShortID abbreviates an identity ID for tables: the first 10 and the last 4
-// characters. Pages link to the full ID, and the identity page shows it in
-// full. Two IDs can share an abbreviation; never compare abbreviations.
+// ShortID abbreviates an identity ID for dense lists that link to the full
+// ID: the first 13 and the last 6 characters ("pq1" or "g1" and 10 or 11
+// more, then 6), 64 bits of a standalone ID. Anyone can grind keys until an
+// abbreviation looks like another's, so pages show the full ID wherever value
+// or authority is at stake (balances, admins, council members), and an
+// abbreviation must never be compared or trusted.
 func ShortID(id string) string {
-	if len(id) <= 16 {
+	if len(id) <= 22 {
 		return id
 	}
-	return id[:10] + "..." + id[len(id)-4:]
+	return id[:13] + "..." + id[len(id)-6:]
 }
 
 func decodeB64(what, s string) []byte {

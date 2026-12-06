@@ -51,12 +51,13 @@ func writePage(b *strings.Builder, t *avl.Tree, query string, newestFirst bool) 
 		b.WriteString("No attestations here.\n")
 		return
 	}
-	b.WriteString("| height | identity | key ID | document | note |\n|---|---|---|---|---|\n")
+	b.WriteString("| height | identity (abbreviated; the link has the full ID) | key ID | document | note | attestation |\n|---|---|---|---|---|---|\n")
 	for _, it := range page.Items {
 		a := it.Value.(*attestation)
+		n, _ := strconv.Atoi(it.Key)
 		b.WriteString("| " + strconv.FormatInt(a.height, 10) + " | [" + pqid.ShortID(a.id) + "](" + webPath(selfPath, "id/"+a.id) +
 			") | `" + a.key + "` | [" + a.hash[:16] + "...](" + webPath(selfPath, "hash/"+a.hash) + ") | " +
-			sanitize.TableCell(a.note) + " |\n")
+			sanitize.TableCell(a.note) + " | " + strconv.Itoa(n) + " |\n")
 	}
 	b.WriteString("\n" + page.Picker(query) + "\n")
 }

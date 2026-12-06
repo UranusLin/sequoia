@@ -169,7 +169,11 @@ func TestVault(cur realm, t *testing.T) {
 	uassert.False(t, strings.Contains(Render("[x](https://example.com)"), "example.com"), "Render echoed its path")
 	uassert.True(t, strings.Contains(home, "](/r/slhgno/pqvault:"+e+")"))
 	// Tables show the abbreviated ID and link to the full one.
-	uassert.True(t, strings.Contains(home, "| ["+pqid.ShortID(sa)+"](/r/slhgno/pqvault:"+sa+") | 30ugnot |"), "abbreviated balance row")
+	// Balances and history name the full ID: value is at stake, and an
+	// abbreviation can be ground to look like another identity's.
+	uassert.True(t, strings.Contains(home, "| ["+sa+"](/r/slhgno/pqvault:"+sa+") | 30ugnot |"), "full-ID balance row")
+	uassert.True(t, strings.Contains(home, " | withdraw | ["+sa+"](/r/slhgno/pqvault:"+sa+") | "), "full-ID history row")
+	uassert.False(t, strings.Contains(home, pqid.ShortID(sa)), "abbreviated ID on the vault page")
 }
 
 // TestRenderPages checks that the balance list is paginated.

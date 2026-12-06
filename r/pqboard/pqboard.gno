@@ -24,11 +24,17 @@ const (
 	Cooldown = 10  // blocks between two posts of one identity
 )
 
+// post keeps what pqid verified (nonce, epoch, key ID) and the deadline,
+// so PostMessage can rebuild the signed bytes later; the signature itself
+// is in the transaction, in the block at height.
 type post struct {
-	id     string
-	key    string // pqid key ID that signed
-	height int64
-	text   string
+	id       string
+	key      string // pqid key ID that signed
+	height   int64
+	text     string
+	nonce    uint64 // this realm's pqid nonce for id that the signature used
+	epoch    uint64 // id's epoch when it signed
+	deadline int64  // the signed deadline
 }
 
 var (
@@ -50,12 +56,29 @@ func Post(cur realm, id string, text string, deadline int64, sig []byte) {
 	if next := NextPostAt(id); h < next {
 		panic("pqboard: cooldown; " + id + " may post again at height " + strconv.FormatInt(next, 10))
 	}
-	_, key := pqid.Authorize(cross(cur), id, deadline, payload, sig)
+	nonce, epoch, key := pqid.Authorize(cross(cur), id, deadline, payload, sig)
 
-	posts.Set(seqKey(posts.Size()), &post{id: id, key: key, height: h, text: text})
+	n := posts.Size()
+	posts.Set(seqKey(n), &post{id: id, key: key, height: h, text: text, nonce: nonce, epoch: epoch, deadline: deadline})
 	lastPost.Set(id, h)
-	chain.Emit("PQPost", "id", id, "key", key)
+	chain.Emit("PQPost", "n", strconv.Itoa(n), "id", id, "key", key)
 }
+
+// PostMessage returns, base64-encoded, the exact message the author's key
+// signed for post n (0 for the first), rebuilt by pqid from the stored
+// nonce, epoch, deadline and text, even after the author has rotated. With
+// the signature from the post's transaction (in the block at the post's
+// height), anyone can re-verify the post without encoding anything.
+func PostMessage(n int) string {
+	p, ok := posts.Get(seqKey(n)).(*post)
+	if !ok {
+		panic("pqboard: no post " + strconv.Itoa(n))
+	}
+	return pqid.AuthorizedMessage(selfPath, p.id, p.epoch, p.nonce, p.deadline, "post|"+p.text)
+}
+
+// PostCount returns the number of posts.
+func PostCount() int { return posts.Size() }
 
 // DigestPost returns the pqid message (base64) that id's key signs for
 // Post(id, text, deadline).

@@ -15,6 +15,7 @@ package pqconfig
 import (
 	"chain"
 	"chain/runtime"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -53,13 +54,13 @@ func Init(cur realm, firstAdmin string) {
 	if _, _, _, isSession := runtime.GetSessionInfo(); isSession {
 		panic("pqconfig: Init must be signed by the deployer's master key, not a session key")
 	}
-	admin = pqadmin.New(Role, firstAdmin, pqid.IsActive)
+	admin = pqadmin.New(Role, firstAdmin, pqid.KeyStateOf)
 	chain.Emit("PQAdminChanged", "admin", admin.ID())
 }
 
 // auth binds pqid.Authorize to this realm for one call; see pqadmin.
 func auth(cur realm) pqadmin.AuthorizeFunc {
-	return func(id string, deadline int64, payload string, sig []byte) (uint64, string) {
+	return func(id string, deadline int64, payload string, sig []byte) (uint64, uint64, string) {
 		return pqid.Authorize(cross(cur), id, deadline, payload, sig)
 	}
 }
@@ -73,9 +74,13 @@ func SetMessage(cur realm, msg string, deadline int64, sig []byte) {
 }
 
 // OfferAdmin offers the admin role to the active identity newID; signed by
-// the current admin.
+// the current admin. The offer is void once the admin rotates or revokes
+// its key, and expires after pqadmin.OfferWindow blocks.
 func OfferAdmin(cur realm, newID string, deadline int64, sig []byte) {
-	mustAdmin().Offer(auth(cur), pqid.IsActive, newID, deadline, sig)
+	a := mustAdmin()
+	a.Offer(auth(cur), pqid.KeyStateOf, newID, deadline, sig)
+	to, seq, _, _, _, expires := a.PendingOffer()
+	chain.Emit("PQAdminOffered", "to", to, "seq", strconv.FormatUint(seq, 10), "expires", strconv.FormatInt(expires, 10))
 }
 
 // CancelOffer withdraws the pending offer; signed by the current admin.
@@ -85,7 +90,7 @@ func CancelOffer(cur realm, deadline int64, sig []byte) {
 
 // AcceptAdmin completes a handover; signed by the pending identity.
 func AcceptAdmin(cur realm, deadline int64, sig []byte) {
-	mustAdmin().Accept(auth(cur), deadline, sig)
+	mustAdmin().Accept(auth(cur), pqid.KeyStateOf, deadline, sig)
 	chain.Emit("PQAdminChanged", "admin", admin.ID())
 }
 
@@ -106,15 +111,17 @@ func DigestCancelOffer(deadline int64) string {
 	if a.Pending() == "" {
 		panic("pqconfig: no pending offer")
 	}
-	return pqid.DigestAuthorize(selfPath, a.ID(), deadline, a.CancelPayload(a.Pending()))
+	to, seq, _, _, _, _ := a.PendingOffer()
+	return pqid.DigestAuthorize(selfPath, a.ID(), deadline, a.CancelPayload(to, seq))
 }
 
 func DigestAcceptAdmin(deadline int64) string {
 	a := mustAdmin()
-	if a.Pending() == "" {
-		panic("pqconfig: no pending offer")
+	if why := a.OfferStatus(pqid.KeyStateOf); why != "" {
+		panic("pqconfig: " + why)
 	}
-	return pqid.DigestAuthorize(selfPath, a.Pending(), deadline, a.AcceptPayload(a.ID()))
+	to, seq, _, _, _, _ := a.PendingOffer()
+	return pqid.DigestAuthorize(selfPath, to, deadline, a.AcceptPayload(a.ID(), seq))
 }
 
 // Admin returns the admin and pending identities ("" before Init).
@@ -123,6 +130,18 @@ func Admin() (id, pending string) {
 		return "", ""
 	}
 	return admin.ID(), admin.Pending()
+}
+
+// PendingOffer describes the pending offer (all zero without one): the
+// identity it is for, its sequence number, the admin that made it with the
+// epoch and key ID that signed, the last height at which it can be accepted,
+// and "" if it can be accepted now or why not.
+func PendingOffer() (to string, seq uint64, by string, epoch uint64, keyID string, expires int64, status string) {
+	if admin == nil {
+		return "", 0, "", 0, "", 0, "not initialised"
+	}
+	to, seq, by, epoch, keyID, expires = admin.PendingOffer()
+	return to, seq, by, epoch, keyID, expires, admin.OfferStatus(pqid.KeyStateOf)
 }
 
 // Deployer returns the account that may call Init.
@@ -159,12 +178,17 @@ func Render(path string) string {
 		return b.String()
 	}
 	pending := "none"
-	if admin.Pending() != "" {
-		pending = cell(admin.Pending())
+	if to, seq, _, epoch, keyID, expires := admin.PendingOffer(); to != "" {
+		state := "open until height " + strconv.FormatInt(expires, 10)
+		if why := admin.OfferStatus(pqid.KeyStateOf); why != "" {
+			state = "cannot be accepted: " + why
+		}
+		pending = cell(to) + " (offer " + strconv.FormatUint(seq, 10) + ", signed by the admin's key " +
+			cell(keyID) + " at epoch " + strconv.FormatUint(epoch, 10) + "; " + cell(state) + ")"
 	}
 	b.WriteString("| | |\n|---|---|\n")
-	b.WriteString("| admin | " + cell(admin.ID()) + " |\n")
-	b.WriteString("| pending admin | " + pending + " |\n")
+	b.WriteString("| admin (full ID) | " + cell(admin.ID()) + " |\n")
+	b.WriteString("| pending admin (full ID) | " + pending + " |\n")
 	b.WriteString("| message | " + cell(message) + " |\n")
 	return b.String()
 }

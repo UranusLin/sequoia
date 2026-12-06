@@ -1,6 +1,7 @@
 package pqid
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -68,8 +69,11 @@ func TestIDKinds(cur realm, t *testing.T) {
 		uassert.PanicsContains(t, cur, "pqid: ", func() { kindOf(bad) }, "accepted ID "+bad)
 	}
 	uassert.False(t, address(sa).IsValid(), "a standalone ID parses as an address")
-	uassert.Equal(t, sa[:10]+"..."+sa[63:], ShortID(sa))
-	uassert.Equal(t, string(alice)[:10]+"..."+string(alice)[36:], ShortID(string(alice)))
+	// 10 hex digits after "pq1" and the last 6: 64 bits, not the 44 of the
+	// earlier 7+4 abbreviation.
+	uassert.Equal(t, sa[:13]+"..."+sa[61:], ShortID(sa))
+	uassert.Equal(t, 13+3+6, len(ShortID(sa)))
+	uassert.Equal(t, string(alice)[:13]+"..."+string(alice)[34:], ShortID(string(alice)))
 	uassert.Equal(t, "short", ShortID("short"))
 }
 
@@ -149,8 +153,9 @@ func TestAddressIdentity(cur realm, t *testing.T) {
 		Authorize(cross(cur), id, dl, "hello", sigOf(t, "alice_bind")) // other action
 	})
 
-	nonce, key := Authorize(cross(cur), id, dl, "hello", x0)
+	nonce, epoch, key := Authorize(cross(cur), id, dl, "hello", x0)
 	uassert.Equal(t, uint64(0), nonce)
+	uassert.Equal(t, uint64(0), epoch)
 	uassert.Equal(t, KeyID(k1), key)
 	uassert.Equal(t, uint64(1), RealmNonceOf(id, appX))
 
@@ -163,7 +168,7 @@ func TestAddressIdentity(cur realm, t *testing.T) {
 	// prepared for appY at its nonce 0.
 	uassert.Equal(t, uint64(0), RealmNonceOf(id, appY))
 	testing.SetRealm(testing.NewCodeRealm(appY))
-	nonce, _ = Authorize(cross(cur), id, dl, "hello", sigOf(t, "alice_y0"))
+	nonce, _, _ = Authorize(cross(cur), id, dl, "hello", sigOf(t, "alice_y0"))
 	uassert.Equal(t, uint64(0), nonce)
 	uassert.Equal(t, uint64(1), RealmNonceOf(id, appY))
 	uassert.Equal(t, uint64(1), RealmNonceOf(id, appX))
@@ -237,8 +242,9 @@ func TestAddressIdentity(cur realm, t *testing.T) {
 	uassert.AbortsContains(t, cur, "invalid signature", func() {
 		Authorize(cross(cur), id, dl, "hello", sigOf(t, "alice_x2_k1"))
 	})
-	nonce, key = Authorize(cross(cur), id, dl, "hello", sigOf(t, "alice_x2_k3"))
+	nonce, epoch, key = Authorize(cross(cur), id, dl, "hello", sigOf(t, "alice_x2_k3"))
 	uassert.Equal(t, uint64(2), nonce)
+	uassert.Equal(t, uint64(1), epoch)
 	uassert.Equal(t, KeyID(k3), key)
 
 	// Revoke: the old key cannot, the current key can; then nothing works.
@@ -250,6 +256,12 @@ func TestAddressIdentity(cur realm, t *testing.T) {
 	Revoke(cross(cur), id, dl, sigOf(t, "alice_revoke"))
 	uassert.Equal(t, "revoked", Status(id))
 	uassert.False(t, IsActive(id))
+	// A revoked identity keeps its epoch and key, but is not active: p/pqadmin
+	// relies on the first value.
+	active, ep, kid := KeyStateOf(id)
+	uassert.False(t, active)
+	uassert.Equal(t, uint64(1), ep)
+	uassert.Equal(t, KeyID(k3), kid)
 
 	testing.SetRealm(testing.NewCodeRealm(appX))
 	uassert.AbortsContains(t, cur, "was revoked", func() {
@@ -306,7 +318,7 @@ func TestStandalone(cur realm, t *testing.T) {
 	})
 
 	testing.SetRealm(testing.NewCodeRealm(appX))
-	nonce, _ := Authorize(cross(cur), sa, dl, "hello", sigOf(t, "k4_x0"))
+	nonce, _, _ := Authorize(cross(cur), sa, dl, "hello", sigOf(t, "k4_x0"))
 	uassert.Equal(t, uint64(0), nonce)
 
 	testing.SetRealm(testing.NewUserRealm(mallory))
@@ -363,7 +375,7 @@ func TestAcrossIdentities(cur realm, t *testing.T) {
 	uassert.Equal(t, uint64(1), RealmNonceOf(string(bob), appX))
 	testing.SetHeight(height)
 	expectDigest(t, DigestAuthorize(appX, string(bob), far, "hello"), "bob_x1_far")
-	nonce, _ := Authorize(cross(cur), string(bob), far, "hello", sigOf(t, "bob_x1_far"))
+	nonce, _, _ := Authorize(cross(cur), string(bob), far, "hello", sigOf(t, "bob_x1_far"))
 	uassert.Equal(t, uint64(1), nonce)
 
 	page := Render(string(bob))
@@ -405,10 +417,42 @@ func TestRotateBack(cur realm, t *testing.T) {
 		Authorize(cross(cur), id, dl, "hello", held)
 	})
 	expectDigest(t, DigestAuthorize(appX, id, dl, "hello"), "frank_x0_e2")
-	nonce, key := Authorize(cross(cur), id, dl, "hello", sigOf(t, "frank_x0_e2"))
+	nonce, epoch, key := Authorize(cross(cur), id, dl, "hello", sigOf(t, "frank_x0_e2"))
 	uassert.Equal(t, uint64(0), nonce)
+	uassert.Equal(t, uint64(2), epoch)
 	uassert.Equal(t, KeyID(k1), key)
-	uassert.True(t, strings.Contains(Render(id), "| epoch (rotations) | 2 |"))
+	page := Render(id)
+	uassert.True(t, strings.Contains(page, "| epoch (rotations) | 2 |"))
+
+	// Key history: every epoch's key stays readable, so a signature from any
+	// epoch can be re-verified from its stored fields after the rotations.
+	for e, want := range []string{encodeB64(k1), encodeB64(k2), encodeB64(k1)} {
+		p, pk, since := KeyAt(id, uint64(e))
+		uassert.Equal(t, param, p)
+		uassert.Equal(t, want, pk, "key at epoch "+strconv.Itoa(e))
+		uassert.Equal(t, height, since)
+	}
+	_, none, _ := KeyAt(id, 3)
+	uassert.Equal(t, "", none)
+	_, none, _ = KeyAt(string(mallory), 0)
+	uassert.Equal(t, "", none)
+	uassert.True(t, strings.Contains(page, "## Earlier keys"), "identity page lists earlier keys")
+	uassert.True(t, strings.Contains(page, "| 1 | "+param+" | `"+KeyID(k2)+"` | `"+encodeB64(k2)+"` |"), "epoch 1 row")
+	// The held signature, never submitted, re-verifies against the rebuilt
+	// epoch-0 message, and the submitted one against epoch 2.
+	expectDigest(t, AuthorizedMessage(appX, id, 0, 0, dl, "hello"), "frank_x0")
+	uassert.True(t, verify(param, k1, decodeB64("m", AuthorizedMessage(appX, id, 0, 0, dl, "hello")), held))
+	expectDigest(t, AuthorizedMessage(appX, id, 2, 0, dl, "hello"), "frank_x0_e2")
+	uassert.False(t, verify(param, k1, decodeB64("m", AuthorizedMessage(appX, id, 1, 0, dl, "hello")), held))
+	uassert.PanicsContains(t, cur, "has no key at epoch 3", func() { AuthorizedMessage(appX, id, 3, 0, dl, "hello") })
+	uassert.PanicsContains(t, cur, "caller realm path is required", func() { AuthorizedMessage("", id, 0, 0, dl, "hello") })
+	active, ep, kid := KeyStateOf(id)
+	uassert.True(t, active)
+	uassert.Equal(t, uint64(2), ep)
+	uassert.Equal(t, KeyID(k1), kid)
+	active, _, kid = KeyStateOf(string(mallory))
+	uassert.False(t, active)
+	uassert.Equal(t, "", kid)
 }
 
 // TestSHA2128f binds a 128f key and uses it once.
@@ -424,7 +468,7 @@ func TestSHA2128f(cur realm, t *testing.T) {
 	})
 	Bind(cross(cur), param, kf, dl, sigOf(t, "dave_bind"))
 	testing.SetRealm(testing.NewCodeRealm(appX))
-	nonce, _ := Authorize(cross(cur), string(dave), dl, "hello", sigOf(t, "dave_x0"))
+	nonce, _, _ := Authorize(cross(cur), string(dave), dl, "hello", sigOf(t, "dave_x0"))
 	uassert.Equal(t, uint64(0), nonce)
 }
 
