@@ -166,4 +166,6 @@ func TestVault(cur realm, t *testing.T) {
 		uassert.True(t, strings.Contains(home, s), "home page lacks "+s)
 	}
 	uassert.True(t, strings.Contains(Render(string(erin)), "| pqid nonce | 3 |"))
+	uassert.True(t, strings.Contains(home, "[pqid](/r/slhgno/pqid)"))
+	uassert.True(t, strings.Contains(home, "](/r/slhgno/pqvault:"+string(erin)+")"))
 }

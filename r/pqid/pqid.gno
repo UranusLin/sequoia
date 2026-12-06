@@ -57,6 +57,12 @@ func Bind(cur realm, paramSet string, pk []byte, sig []byte) {
 	if !caller.IsUserCall() {
 		panic("pqid: Bind must be a direct user call (maketx call)")
 	}
+	if _, _, _, isSession := runtime.GetSessionInfo(); isSession {
+		// A session key is a delegated, possibly short-lived and widely
+		// held credential; binding is the one step that must come from the
+		// account's own key.
+		panic("pqid: Bind must be signed by the account's master key, not a session key")
+	}
 	addr := caller.Address()
 	checkKey(paramSet, pk)
 	if v, ok := records.Get(string(addr)).(*record); ok {
@@ -169,6 +175,10 @@ func Authorize(cur realm, addr address, payload string, sig []byte) (uint64, str
 
 // Read-only helpers. They are plain functions, callable from other realms
 // and with `gnokey query vm/qeval`.
+
+// RealmPath returns this realm's package path, the registry path in every
+// signed message.
+func RealmPath() string { return selfPath }
 
 // Status returns "none", "active" or "revoked".
 func Status(addr address) string {

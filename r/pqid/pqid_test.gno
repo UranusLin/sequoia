@@ -285,6 +285,7 @@ func TestRender(t *testing.T) {
 		uassert.True(t, strings.Contains(home, s), "home page lacks "+s)
 	}
 	uassert.True(t, strings.Contains(Render(string(mallory)), "No post-quantum key"))
+	uassert.Equal(t, "/r/slhgno/pqid:"+string(bob), webPath(string(bob)))
 }
 
 // TestChainIDIsSigned checks that the chain ID in the message is the live

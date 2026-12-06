@@ -1,6 +1,7 @@
 package pqvault
 
 import (
+	"chain/runtime"
 	"strconv"
 	"strings"
 
@@ -15,7 +16,7 @@ func Render(path string) string {
 	var b strings.Builder
 	b.WriteString("# pqvault: ugnot released only by a post-quantum signature\n\n")
 	b.WriteString("Each owner's ugnot can leave only with a signature by the owner's current SLH-DSA key in ")
-	b.WriteString("[pqid](/r/slhgno/pqid), checked by `pqid.Authorize`. The account key alone cannot withdraw. Not audited.\n\n")
+	b.WriteString("[pqid](" + strings.TrimPrefix(pqid.RealmPath(), runtime.ChainDomain()) + "), checked by `pqid.Authorize`. The account key alone cannot withdraw. Not audited.\n\n")
 
 	b.WriteString("## Totals\n\n| | |\n|---|---|\n")
 	b.WriteString("| held | " + amt(totalHeld) + " |\n")
@@ -29,7 +30,7 @@ func Render(path string) string {
 	} else {
 		b.WriteString("| owner | balance | pqid status |\n|---|---|---|\n")
 		balances.Iterate("", "", func(k string, v any) bool {
-			b.WriteString("| [" + k + "](:" + k + ") | " + amt(v.(int64)) + " | " + pqid.Status(address(k)) + " |\n")
+			b.WriteString("| [" + k + "](" + webPath(k) + ") | " + amt(v.(int64)) + " | " + pqid.Status(address(k)) + " |\n")
 			return false
 		})
 		b.WriteString("\n")
@@ -84,3 +85,8 @@ func writeHistory(b *strings.Builder, only address) {
 }
 
 func amt(v int64) string { return strconv.FormatInt(v, 10) + denom }
+
+// webPath returns the gnoweb link to this realm's page for one owner.
+func webPath(addr string) string {
+	return strings.TrimPrefix(selfPath, runtime.ChainDomain()) + ":" + addr
+}

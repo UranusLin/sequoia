@@ -131,11 +131,17 @@ func writeEvents(b *strings.Builder, only address) {
 		if e.caller != "" {
 			realmCol = "`" + e.caller + "`"
 		}
-		b.WriteString("| " + strconv.FormatInt(e.height, 10) + " | " + e.action + " | [" + string(e.addr) + "](:" +
-			string(e.addr) + ") | " + realmCol + " | " + strconv.FormatUint(e.nonce, 10) + " | `" + e.key + "` |\n")
+		b.WriteString("| " + strconv.FormatInt(e.height, 10) + " | " + e.action + " | [" + string(e.addr) + "](" +
+			webPath(string(e.addr)) + ") | " + realmCol + " | " + strconv.FormatUint(e.nonce, 10) + " | `" + e.key + "` |\n")
 	}
 	if n == 0 {
 		b.WriteString("None yet.\n")
 	}
 	b.WriteString("\n")
+}
+
+// webPath returns the gnoweb link to this realm's page for one address,
+// e.g. /r/slhgno/pqid:g1....
+func webPath(addr string) string {
+	return strings.TrimPrefix(selfPath, runtime.ChainDomain()) + ":" + addr
 }
