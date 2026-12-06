@@ -120,7 +120,7 @@ step "10. addpkg a copy of p/slhdsa (with its tests) as gno.land/p/e2edeploy/slh
 D=$S/deploy
 mkdir -p "$D"
 cp -R p/slhdsa "$D/slhdsa"
-perl -pi -e 's{gno\.land/p/slhgno/}{gno.land/p/e2edeploy/}g' "$D"/slhdsa/gnomod.toml
+perl -pi -e 's{^module = .*}{module = "gno.land/p/e2edeploy/slhdsa"}' "$D"/slhdsa/gnomod.toml
 du -sk "$D/slhdsa"
 echo "$PW" | run gnokey maketx addpkg -pkgpath gno.land/p/e2edeploy/slhdsa -pkgdir "$D/slhdsa" \
 	-gas-fee 10000000ugnot -gas-wanted 3000000000 -max-deposit 100000000000ugnot "${NET[@]}" owner
