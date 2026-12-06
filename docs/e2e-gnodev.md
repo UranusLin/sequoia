@@ -1,14 +1,12 @@
 # End-to-end run on a local gnodev chain
 
-This is a record of one run of `tools/e2e/gnodev-e2e.sh` on 2026-12-07 (Gno v1.8.1, macOS arm64), at commit
-`1209e40`. Later commits changed `Bind` (session-key refusal), the Render pages and pqsign's checks; the
-same script was re-run at those commits, see [Re-runs](#re-runs). All
-numbers below come from that run's log. Keys and signatures are random on every run, so gas moves by a few
-million between runs. The ranges at the end include every logged run of the script, including the re-runs.
+This is a record of one run of `tools/e2e/gnodev-e2e.sh` on 2026-12-07 (Gno v1.8.1, macOS arm64), with
+the code at commit `f9c8984`. Every number below comes from that run's log. Keys and signatures are random on
+every run, so gas moves by a few million between runs. The round-one record (pqid v1, address-only
+identities) is in the git history of this file.
 
-The script does everything: it builds `tools/pqsign`, creates throwaway gnokey keys in `.scratch/e2e/`
-(git-ignored), starts gnodev on port 36657, runs the steps, and stops gnodev on exit. The user's default
-gnokey home is not used. To repeat it:
+The script builds `tools/pqsign`, creates throwaway gnokey keys in `.scratch/e2e/` (git-ignored), starts
+gnodev on port 36657, runs the steps, and stops gnodev on exit. The user's default gnokey home is not used.
 
 ```sh
 export PATH=$HOME/.gno/bin:$PATH GNOROOT=$HOME/.gno/src
@@ -17,229 +15,97 @@ tools/e2e/gnodev-e2e.sh 2>&1 | tee .scratch/e2e.log
 
 ## Setup
 
-```sh
-# keys: owner and relayer in the keybase gnodev premines; recipient in a separate keybase, so it starts at 0
-gnokey add owner     -home .scratch/e2e/gnokey    -insecure-password-stdin
-gnokey add relayer   -home .scratch/e2e/gnokey    -insecure-password-stdin
-gnokey add recipient -home .scratch/e2e/recipient -insecure-password-stdin
+- gnokey accounts: `owner` and `relayer` (premined by gnodev), `recipient` (separate keybase, starts empty).
+- Standalone identities **sam** and **tia**: SLH-DSA key files only. They have no account and never send a
+  transaction. In this run sam = `pq1da02a513928b033cd38cc2b6e7be0b020640c1d7`, tia =
+  `pq1b0977ffe8effabdbc76cf93400256662a53c9be6`, owner = `g1n2fl92fh4mt7y5zf5xww3604q37x88esscxyth`.
+- `r/pqconfig`'s first admin is a source constant. The script copies the realm, sets the constant to the
+  owner's address (what a deployer does with their own ID), and loads the copy. It checks that gnodev
+  loaded that copy: gnodev resolves module paths across the whole workspace, and an earlier attempt picked
+  up a stale copy of `pqconfig` left under `.scratch/`.
 
+```sh
 gnodev local -home .scratch/e2e/gnokey -no-web -no-watch -node-rpc-listener 127.0.0.1:36657 \
-  ./p/slhdsa ./r/pqid ./r/pqvault
+  ./p/slhdsa ./r/pqid ./r/pqvault ./r/pqnotary ./r/pqboard ./p/pqadmin .scratch/e2e/pkgs/pqconfig ./r/pqcouncil
 ```
 
-gnodev premines every key in the keybase given with `-home`, and loads the three packages at genesis.
-
-Addresses in this run: owner `g1wuwc3qyy3t5xu5wvl7z67cafwveuqf80788drs`, relayer
-`g1pexjax2tx9m5ctz0ktmyc9r5vw2np0tfhw34jg`, recipient `g14hayfcj9nzjpwstam2zysqv7a2pt5zuadtw899`.
-
-In the commands below, `$NET` stands for
-`-remote 127.0.0.1:36657 -chainid dev -home .scratch/e2e/gnokey -insecure-password-stdin -broadcast`.
-Each `pqsign` action first runs `gnokey query vm/qeval` on the realm's Digest helper, prints the decoded
-message, signs it with CIRCL, and runs `gnokey maketx call`.
+`$NET` below stands for `-remote 127.0.0.1:36657 -chainid dev -home .scratch/e2e/gnokey -insecure-password-stdin -broadcast`.
+Every `pqsign` action queries a Digest helper with `vm/qeval` and prints the decoded message. It checks the
+chain, registry, action, caller realm, identity, deadline and exact payload, then signs and runs
+`gnokey maketx call`. Deadlines are the current height + 100 unless stated.
 
 ## Steps and results
 
-### 1. keygen
+| # | transaction (submitted by) | result | GAS USED | storage delta |
+|---|---|---|---|---|
+| 2 | `pqsign bind -key k1 -addr <owner> -from owner` | OK, `Status(owner)` = active | 49,628,703 | 4,386 B |
+| 3 | `pqsign register -key s1 -from relayer` (sam) | OK, `KindOf(sam)` = standalone | 49,256,985 | 5,078 B |
+| 3 | `pqsign register -key t1 -from relayer` (tia) | OK | 50,531,603 | 5,073 B |
+| 4 | `pqvault.Deposit(owner)` with `-send 5000000ugnot` (owner) | OK | 6,656,853 | 2,174 B |
+| 4 | `pqvault.Deposit(sam)` with `-send 3000000ugnot` (relayer) | OK, `BalanceOf(sam)` = 3000000 | 6,675,782 | 2,849 B |
+| 5 | `pqvault.Withdraw(owner, owner, 1000000, …, <7,856 zero bytes>)` (owner, `-simulate skip`) | **fails in block 13**: `pqid: invalid signature for gno.land/r/slhgno/pqvault`; balance still 5000000 | 49,869,280 | - |
+| 6 | `pqsign withdraw -key s1 -id <sam> -to <recipient> -amount 1000000 -from relayer` | OK, recipient `""` → `1000000ugnot` | 56,334,578 | 2,669 B |
+| 7 | owner pre-signs a board post (board nonce 0) and holds the command back | - | - | - |
+| 8 | `pqsign rotate -key s1 -new s2 -id <sam> -from relayer` (two signatures in one call) | OK, `NonceOf(sam)` = 1 | **93,782,847** | 743 B |
+| 9 | `pqsign withdraw -key s1 …` with the replaced key (`-simulate skip`) | **fails in block 19**: `invalid signature` | 48,567,156 | - |
+| 9 | `pqsign withdraw -key s2 … -amount 500000` | OK, recipient `1500000ugnot` | 54,643,856 | 1,598 B |
+| 10 | `pqsign call -realm pqnotary -func Attest` (sam, key s2) | OK | 55,785,469 | 10,945 B |
+| 11 | `pqsign call -realm pqboard -func Post` (sam) | OK | 53,905,300 | 5,861 B |
+| 11 | second post by sam right away | refused in simulation: `pqboard: cooldown; … may post again at height 35` | 2,962,859 | - |
+| 12 | `pqsign withdraw -key k1 -id <owner> -amount 250000` | OK; owner's vault nonce 1, board nonce still 0 | 56,590,908 | 2,643 B |
+| 12 | the post held back since step 7 | **OK**; board nonce 0 → 1 | 55,467,206 | 7,812 B |
+| 13 | `pqcouncil.NewCouncil("<owner>,<sam>,<tia>", 2)` (relayer) | OK, council 0 | 7,247,957 | 2,438 B |
+| 13 | `pqcouncil.Propose(0, "Adopt the e2e resolution")` (relayer) | OK, proposal 0 | 4,614,644 | 2,772 B |
+| 13 | `Approve` by tia (relayer) | OK, page shows `1 of 2, open` | 55,338,865 | 2,955 B |
+| 13 | `Approve` by sam (relayer) | OK, page shows `2 of 2, passed at height 37` | 55,946,826 | 4,873 B |
+| 13 | `Approve` by owner | refused in simulation: `pqcouncil: proposal already passed` | 3,913,598 | - |
+| 14 | `pqconfig.SetMessage("hello pq")` signed by the owner's k1 | OK | 54,214,886 | 2,825 B |
+| 14 | `pqconfig.OfferAdmin(<sam>)` signed by k1 | OK | 56,659,161 | 843 B |
+| 14 | `pqconfig.AcceptAdmin` signed by sam's s2 | OK, `Admin()` = sam | 55,677,083 | 2,753 B |
+| 14 | `SetMessage("old admin")` with a valid pqid signature by the old admin (`-simulate skip`) | **fails in block 45**: `pqid: invalid signature for gno.land/r/slhgno/pqconfig`; `Message()` still `"hello pq"` | 50,181,652 | - |
+| 15 | `pqsign withdraw … -deadline <height − 1>` | refused in simulation: `pqid: signature expired (deadline 44, height 46)` | - | - |
 
-```sh
-pqsign keygen -out .scratch/e2e/k1.key
-pqsign keygen -out .scratch/e2e/k2.key
-```
+Step 8 is the two-signature rotate: two SLH-DSA verifications in one transaction, about 94 M gas. The other
+successful signed calls each do one verification, at 49 M to 57 M.
 
-Two SLH-DSA-SHA2-128s key files (mode 0600).
+Step 12 shows per-realm nonces on chain. The owner signed a board post at board nonce 0, then used the
+vault, which moved only the vault nonce. The held-back post still went through.
 
-### 2. bind k1 to the owner
+Step 14 shows the `/p/pqadmin` pattern on a real node. The admin's signatures, passed through the `/p/`
+package via the closure, are accepted as signed for `gno.land/r/slhgno/pqconfig`. After the handover, a
+correctly formed signature by the old admin is refused in a block. For the old admin's signature, the
+script queries `pqid.DigestAuthorize` and uses `pqsign sign`, because `pqsign call` refuses to sign:
+`DigestSetMessage` now names sam.
 
-The owner's account key signs the transaction; k1 signs the proof of possession.
+Step 16 loads the Render pages. sam's pqid page shows kind standalone, one rotation, six authorizations, and
+next nonces per realm: pqboard 1, pqconfig 1, pqcouncil 1, pqnotary 1, pqvault 2. The vault page shows sam's
+balance of 1500000ugnot and each withdrawal with the key ID that authorised it. The board page shows both
+posts as plain text, and pqconfig shows sam as admin.
 
-```
-$ pqsign bind -key k1.key -addr g1wuwc3qyy3t5xu5wvl7z67cafwveuqf80788drs -from owner $NET
-signing pqid/v1 message:
-  chain:   dev
-  registry: gno.land/r/slhgno/pqid
-  action:  bind
-  caller:
-  address: g1wuwc3qyy3t5xu5wvl7z67cafwveuqf80788drs
-  nonce:   0
-  payload: 53 bytes (parameter set and public key)
-OK!
-GAS WANTED: 300000000
-GAS USED:   48703823
-HEIGHT:     3
-STORAGE DELTA:  3516 bytes
-STORAGE FEE:    351600ugnot
-EVENTS:     [{"type":"PQBind","attrs":[{"key":"addr",...},{"key":"key","value":"c5af122d6024230b"},{"key":"param","value":"SLH-DSA-SHA2-128s"}],...}]
-```
+**sam never sent a transaction.** Its identity was registered, funded, used and rotated entirely through
+the relayer.
 
-`pqid.Status(owner)` then returns `"active"`.
+## Deploy cost (plain gnoland node)
 
-### 3. deposit
+gnodev cannot measure deploys. It loads workspace packages at genesis (no gas is reported). In round one,
+an `addpkg` of a new path made it reload the node and replay, which broke the run. So
+`tools/e2e/deploy-cost.sh` deploys every package with `gnokey maketx addpkg` to a plain `gnoland` node
+instead. That binary was built from `~/.gno/src` (v1.8.1) and started with
+`gnoland start -lazy -skip-failing-genesis-txs`. Without the last flag, the lazy genesis stops on one of
+its own example transactions (`PubKey does not match Signer address g1manfred…`). The key is the lazy
+genesis's premined `test1`, imported into a scratch keybase. Two fresh nodes were used, one per mode:
 
-```
-$ gnokey maketx call -pkgpath gno.land/r/slhgno/pqvault -func Deposit -send 5000000ugnot \
-    -gas-fee 1000000ugnot -gas-wanted 20000000 $NET owner
-OK!
-GAS USED:   6209859
-HEIGHT:     5
-STORAGE DELTA:  2183 bytes
-```
+| package | with test files (as `addpkg -pkgdir` uploads the directory) | without `*_test.gno` | storage delta (both) | storage fee |
+|---|---|---|---|---|
+| `p/slhgno/slhdsa` | 272,505,108 gas (228 KB) | 30,667,664 gas (32 KB) | 22,455 B | 2,245,500 ugnot |
+| `r/slhgno/pqid` | 521,418,410 (408 KB) | 47,746,757 (36 KB) | 49,401 B | 4,940,100 ugnot |
+| `r/slhgno/pqvault` | 161,881,464 (132 KB) | 22,931,155 (20 KB) | 19,748 B | 1,974,800 ugnot |
+| `r/slhgno/pqnotary` | 96,174,775 (76 KB) | 18,545,945 (12 KB) | 16,643 B | 1,664,300 ugnot |
+| `r/slhgno/pqboard` | 92,453,185 (72 KB) | 16,086,058 (12 KB) | 12,157 B | 1,215,700 ugnot |
+| `p/slhgno/pqadmin` | 9,518,694 (12 KB) | 6,833,949 (8 KB) | 4,156 B | 415,600 ugnot |
+| `r/slhgno/pqconfig` | 173,695,214 (132 KB) | 14,080,373 (8 KB) | 13,113 B | 1,311,300 ugnot |
+| `r/slhgno/pqcouncil` | 139,090,144 (112 KB) | 20,171,995 (16 KB) | 17,665 B | 1,766,500 ugnot |
 
-`pqvault.BalanceOf(owner)` returns `5000000`.
-
-### 4. the owner's account key alone cannot withdraw
-
-4a. The owner calls `Withdraw` directly with an all-zero 7,856-byte signature. This one is sent with
-`-simulate skip`, so it goes into a block and fails there:
-
-```
-$ gnokey maketx call -pkgpath gno.land/r/slhgno/pqvault -func Withdraw \
-    -args <owner> -args <owner> -args 1000000 -args <base64 of 7856 zero bytes> \
-    -gas-fee 1000000ugnot -gas-wanted 300000000 -simulate skip $NET owner
-GAS USED:   49167861
-HEIGHT:     7
---= Error =--
-Data: pqid: invalid signature for gno.land/r/slhgno/pqvault
-Stacktrace:
-panic: pqid: invalid signature for gno.land/r/slhgno/pqvault
-Authorize at gno.land/r/slhgno/pqid/pqid.gno:155
-Withdraw at gno.land/r/slhgno/pqvault/pqvault.gno:81
-```
-
-The failed transaction still cost the submitter its gas (about 49 M, the verification ran).
-
-4b. The same call with an empty signature (`-args ""`) is refused by gnokey's simulation, before broadcast
-(`HEIGHT: 0`, `GAS USED: 5652655`): `pqid: signature length does not match parameter set SLH-DSA-SHA2-128s`.
-
-4c. Malformed base64 (`-args AAAA=`) is refused by the VM keeper while it converts the arguments, before any
-realm code runs. It shows up as `internal error` (simulation, `HEIGHT: 0`, `GAS USED: 995025`):
-
-```
-deliver transaction failed: log:recovered: error parsing byte array "AAAA=": illegal base64 data at input byte 4
-```
-
-After the three attempts: `pqvault.BalanceOf(owner)` is still `5000000` and `pqid.NonceOf(owner)` is still `0`.
-
-### 5. withdraw with a k1 signature, submitted by the relayer
-
-```
-$ pqsign withdraw -key k1.key -owner g1wuwc3qyy3t5xu5wvl7z67cafwveuqf80788drs \
-    -to g14hayfcj9nzjpwstam2zysqv7a2pt5zuadtw899 -amount 1000000 -from relayer $NET
-signing pqid/v1 message:
-  chain:   dev
-  registry: gno.land/r/slhgno/pqid
-  action:  authorize
-  caller:  gno.land/r/slhgno/pqvault
-  address: g1wuwc3qyy3t5xu5wvl7z67cafwveuqf80788drs
-  nonce:   0
-  payload: "withdraw|g14hayfcj9nzjpwstam2zysqv7a2pt5zuadtw899|1000000ugnot"
-OK!
-GAS USED:   54269401
-HEIGHT:     9
-STORAGE DELTA:  1642 bytes
-EVENTS:     [{"type":"PQAuthorize",...,"nonce":"0"}, {"type":"PQWithdraw",...},
-             {"from":"g1d5n5kflzym2lnrh6r0eqk7eee2mz6mwxaapwq5","to":"g14hayfcj9nzjpwstam2zysqv7a2pt5zuadtw899","coins":[{"denom":"ugnot","amount":1000000}]}, ...]
-```
-
-Recipient balance: empty before, `1000000ugnot` after. Owner's vault balance: `4000000`.
-
-### 6. rotate k1 to k2, signed by k1, submitted by the relayer
-
-```
-$ pqsign rotate -key k1.key -new k2.key -addr g1wuwc3qyy3t5xu5wvl7z67cafwveuqf80788drs -from relayer $NET
-  action:  rotate
-  nonce:   1
-OK!
-GAS USED:   50172276
-HEIGHT:     11
-STORAGE DELTA:  744 bytes
-```
-
-### 7. the old key k1 is rejected
-
-Also sent with `-simulate skip`, so it fails in a block:
-
-```
-$ pqsign withdraw -key k1.key -owner <owner> -to <recipient> -amount 500000 -from relayer -simulate skip $NET
-  action:  authorize
-  caller:  gno.land/r/slhgno/pqvault
-  nonce:   2
-  payload: "withdraw|g14hayfcj9nzjpwstam2zysqv7a2pt5zuadtw899|500000ugnot"
-GAS USED:   49596858
-HEIGHT:     13
---= Error =--
-Data: pqid: invalid signature for gno.land/r/slhgno/pqvault
-```
-
-Recipient balance still `1000000ugnot`; `pqid.NonceOf(owner)` still `2`.
-
-### 8. the new key k2 works
-
-```
-$ pqsign withdraw -key k2.key -owner <owner> -to <recipient> -amount 500000 -from relayer $NET
-OK!
-GAS USED:   54549324
-HEIGHT:     15
-STORAGE DELTA:  1607 bytes
-```
-
-Recipient balance: `1500000ugnot`.
-
-### 9. Render
-
-`gnokey query vm/qrender -data 'gno.land/r/slhgno/pqid:<owner>'` shows status active, next nonce 3, two
-authorizations, one rotation, and the four events (bind, authorize with k1, rotate, authorize with k2).
-`gno.land/r/slhgno/pqvault:` shows 3500000ugnot held, the balance table and the two withdrawals with the key
-ID that authorised each.
-
-### 10. deploying p/slhdsa with addpkg
-
-gnodev loads the workspace packages at genesis, which reports no gas. To measure a real deploy, the script
-copies `p/slhdsa` (228 KB on disk, tests included) to `gno.land/p/e2edeploy/slhdsa` and deploys it:
-
-```
-$ gnokey maketx addpkg -pkgpath gno.land/p/e2edeploy/slhdsa -pkgdir .scratch/e2e/deploy/slhdsa \
-    -gas-fee 10000000ugnot -gas-wanted 3000000000 -max-deposit 100000000000ugnot $NET owner
-OK!
-GAS USED:   272517862
-HEIGHT:     17
-STORAGE DELTA:  22617 bytes
-STORAGE FEE:    2261700ugnot
-```
-
-`gno.land/p/e2edeploy/slhdsa.SignatureSize` then evaluates to `7856`.
-
-The realms were not deployed this way. In an earlier attempt, after an `addpkg` of a new path gnodev's lazy
-loader reloaded the node and replayed the transaction. The replay failed with "package already exists", and
-the next transaction failed with "unauthorized" (the account sequence had been reset). So the realms' deploy
-gas and storage deposit are not measured.
-
-## Summary of measured gas (SLH-DSA-SHA2-128s)
-
-| transaction | this run | range over all logged runs |
-|---|---|---|
-| `pqid.Bind` | 48,703,823 | 47.0 M - 50.4 M |
-| `pqvault.Deposit` | 6,209,859 | 6.2 M |
-| `pqvault.Withdraw` (one `pqid.Authorize`) | 54,269,401 and 54,549,324 | 52.3 M - 55.4 M |
-| `pqid.Rotate` | 50,172,276 | 48.5 M - 50.8 M |
-| failed `Withdraw`, bad signature, in a block | 49,167,861 and 49,596,858 | 48.1 M - 50.9 M |
-| `addpkg` of `p/slhdsa` (copy) | 272,517,862 | one run |
-
-About 39 M of each of these is the SLH-DSA verification itself (`gno test`, see README). Signatures are
-`[]byte` arguments, so the VM keeper base64-decodes them in Go, outside the metered VM.
-
-## Re-runs
-
-The same script, unchanged in its steps, passed every step again after the record above:
-
-| commit | bind | deposit | withdraw k1 | rotate | old key (fails in block) | withdraw k2 | recipient |
-|---|---|---|---|---|---|---|---|
-| `6cceb5b` | 48,833,504 | 6,225,157 | 53,257,165 | 49,795,547 | 48,079,626 | 54,789,813 | 1500000ugnot |
-| `e747b10` | 48,723,828 | 6,225,157 | 53,816,143 | 49,931,067 | 48,205,984 | 52,343,951 | 1500000ugnot |
-| `6cceb5b`, namespace renamed to `longername42` | 50,355,027 | 6,229,709 | 55,186,882 | 48,530,074 | 50,001,819 | 54,679,120 | 1500000ugnot |
-
-The renamed run used a scratch copy after `tools/rename-ns.sh longername42`. It shows the rename works on a
-chain, not just in `gno test`.
-
-At `6cceb5b` the Render pages were also loaded through gnoweb from a gnodev started for that purpose:
-`/r/slhgno/pqid`, `/r/slhgno/pqid:<address>` and `/r/slhgno/pqvault:<address>` served the expected pages,
-and the vault page contained the link `href="/r/slhgno/pqid"`.
+The storage delta was the same with and without test files. The gas difference is the cost of the
+uploaded test files, mostly the signed fixtures. Storage fees are at this node's default price. All
+packages deployed with OK at the namespace `slhgno`; the lazy node does not enforce namespace ownership.

@@ -88,7 +88,7 @@ func setAction(msg string) string {
 }
 
 func Render(path string) string {
-	return "# pqconfig\n\nAn example of `p/slhgno/pqadmin`: the admin is a pqid identity.\n\n" +
+	return "# pqconfig\n\nAn example of the `pqadmin` package: the admin is a pqid identity.\n\n" +
 		"| | |\n|---|---|\n| admin | `" + admin.ID() + "` |\n| pending admin | `" + admin.Pending() + "` |\n" +
 		"| message | " + sanitize.TableCell(message) + " |\n"
 }
