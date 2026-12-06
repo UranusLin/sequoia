@@ -74,6 +74,31 @@ describe('parseMessage', () => {
 describe('realm payloads in the fixtures', () => {
   const payload = (n: keyof typeof fixtures.sigs) =>
     new TextDecoder().decode(parseMessage(fromB64(fixtures.sigs[n].msg)).payload);
+  it('checkMessage enforces the deadline window read from the realm (pqid.DeadlineWindow)', () => {
+    const b = fromB64(fixtures.sigs['pqboard/k4_p0'].msg);
+    const m = parseMessage(b);
+    const d = Number(m.deadline);
+    const want = {
+      chainId: m.chainId,
+      pqidPath: m.pqidPath,
+      action: m.action,
+      caller: m.caller,
+      id: m.id,
+      deadline: d,
+      payload: m.payload,
+      keyHash: m.keyHash,
+      window: 28_800,
+    };
+    expect(checkMessage(m, { ...want, height: d - 28_800 })).toEqual([]);
+    expect(checkMessage(m, { ...want, height: d })).toEqual([]);
+    expect(checkMessage(m, { ...want, height: d - 28_801 })).toEqual([
+      `deadline: ${d} is more than 28800 blocks (pqid.DeadlineWindow) after height ${d - 28_801}`,
+    ]);
+    expect(checkMessage(m, { ...want, height: d + 1 })).toEqual([
+      `deadline: ${d} has already passed (height ${d + 1})`,
+    ]);
+  });
+
   it('match the payloads the site expects (postSpec, proposeSpec, approveSpec, pqadmin role)', () => {
     expect(payload('pqboard/k4_p0')).toMatch(/^post\|/);
     expect(payload('pqvault/k4_w0')).toMatch(/^withdraw\|g1[0-9a-z]+\|\d+ugnot$/);

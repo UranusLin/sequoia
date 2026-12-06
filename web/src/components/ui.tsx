@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import { shortenId } from '../lib/ids';
 
 export function Plate({
   id,
@@ -56,5 +57,40 @@ export function Code({ children, label, wrap }: { children: string; label?: stri
         <code>{children}</code>
       </pre>
     </figure>
+  );
+}
+
+/** A button that copies `text` to the clipboard and says so. */
+export function CopyButton({ text, label = 'copy' }: { text: string; label?: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <button
+      type="button"
+      className="copy"
+      aria-label={`${label}: ${text.length > 80 ? `${text.slice(0, 40)}…` : text}`}
+      onClick={() => {
+        navigator.clipboard?.writeText(text).then(
+          () => {
+            setDone(true);
+            window.setTimeout(() => setDone(false), 1500);
+          },
+          () => setDone(false),
+        );
+      }}
+    >
+      {done ? 'copied' : label}
+    </button>
+  );
+}
+
+/** An identity: abbreviated in tables (full ID on hover and in the copy), or in full with `full`. */
+export function Id({ id, full }: { id: string; full?: boolean }) {
+  return (
+    <span className="id">
+      <span className={`mono ${full ? 'wrap' : ''}`} title={id}>
+        {full ? id : shortenId(id)}
+      </span>
+      <CopyButton text={id} />
+    </span>
   );
 }

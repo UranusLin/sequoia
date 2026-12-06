@@ -1,0 +1,22 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "response": {
+      "ResponseBase": {
+        "Error": {
+          "@type": "/abci.StringError",
+          "value": "pqid: invalid standalone ID \"pq1aaaa\""
+        },
+        "Data": null,
+        "Events": null,
+        "Log": "--= Error =--\nData: errors.FmtError{format:\"pqid: invalid standalone ID \\\"pq1aaaa\\\"\", args:[]interface {}(nil)}\nMsg Traces:\n    0  /Users/runner/work/gno/gno/tm2/pkg/errors/errors.go:103 - VM panic: pqid: invalid standalone ID \"pq1aaaa\"\nStacktrace:\npanic: pqid: invalid standalone ID \"pq1aaaa\"\nkindOf at gno.land/r/slhgno/pqid/message.gno:55\nmustActive at gno.land/r/slhgno/pqid/pqid.gno:387\nDigestAuthorize at gno.land/r/slhgno/pqid/pqid.gno:373\nDigestPost at gno.land/r/slhgno/pqboard/pqboard.gno:63\n\n\nStack Trace:\n    0  /Users/runner/work/gno/gno/tm2/pkg/errors/errors.go:88\n    1  /Users/runner/work/gno/gno/tm2/pkg/errors/errors.go:103\n    2  /Users/runner/work/gno/gno/gno.land/pkg/sdk/vm/keeper.go:1567\n... 31 more lines elided",
+        "Info": ""
+      },
+      "Key": null,
+      "Value": null,
+      "Proof": null,
+      "Height": "0"
+    }
+  }
+}

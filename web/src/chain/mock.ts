@@ -8,21 +8,23 @@ import { slh_dsa_sha2_128s } from '@noble/post-quantum/slh-dsa.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { fromB64, toB64, toHex, utf8 } from '../lib/bytes';
 import { PQID_CONTEXT, keyPayload } from '../lib/message';
+import { encodeMessage } from '../lib/encode';
 import { keyId, shortId, standaloneId, PARAM_128S } from '../lib/ids';
 import { defaultRealms, type Realms } from './config';
 import { ChainError, type ChainClient, type RelayResult, type TxStatus } from './types';
 
-/** Gas recorded for each call in docs/e2e-gnodev.md (one gnodev run, Gno v1.8.1). */
+/** Gas recorded for each call in docs/e2e-gnodev.md (one gnodev run at 2709afd, Gno v1.8.1). */
 export const RECORDED_GAS: Record<string, number> = {
-  Register: 48_860_581,
-  Post: 54_203_429,
-  Withdraw: 56_519_745,
-  Attest: 56_794_426,
-  Approve: 54_950_918,
-  SetMessage: 55_043_215,
-  OfferAdmin: 55_519_184,
-  AcceptAdmin: 56_535_774,
-  NewCouncil: 7_249_911,
+  Register: 51_363_542,
+  Post: 53_561_829,
+  Withdraw: 55_539_164,
+  Attest: 56_401_918,
+  Propose: 56_455_452,
+  Approve: 57_595_656,
+  SetMessage: 56_755_675,
+  OfferAdmin: 56_723_868,
+  AcceptAdmin: 56_958_266,
+  NewCouncil: 8_051_497,
 };
 
 type Identity = {
@@ -44,48 +46,6 @@ type Value = string | number;
 const COOLDOWN = 10;
 const MAX_DEADLINE_WINDOW = 28_800; // pqid.MaxDeadlineWindow
 const ADDR = /^g1[02-9ac-hj-np-z]{38}$/;
-
-function encodeMessage(
-  chainId: string,
-  pqidPath: string,
-  action: string,
-  caller: string,
-  id: string,
-  epoch: bigint,
-  keyHash: Uint8Array,
-  nonce: bigint,
-  deadline: bigint,
-  payload: Uint8Array,
-): Uint8Array {
-  const parts: Uint8Array[] = [];
-  const lp = (b: Uint8Array) => {
-    const h = new Uint8Array(4);
-    new DataView(h.buffer).setUint32(0, b.length);
-    parts.push(h, b);
-  };
-  const u64 = (v: bigint) => {
-    const h = new Uint8Array(8);
-    new DataView(h.buffer).setBigUint64(0, v);
-    parts.push(h);
-  };
-  lp(utf8(chainId));
-  lp(utf8(pqidPath));
-  lp(utf8(action));
-  lp(utf8(caller));
-  lp(utf8(id));
-  u64(epoch);
-  parts.push(keyHash);
-  u64(nonce);
-  u64(deadline);
-  lp(payload);
-  const out = new Uint8Array(parts.reduce((s, p) => s + p.length, 0));
-  let off = 0;
-  for (const p of parts) {
-    out.set(p, off);
-    off += p.length;
-  }
-  return out;
-}
 
 /** Parses `Func(arg, ...)` with Go string literals and integers. */
 export function parseCall(expr: string): { fn: string; args: Value[] } {
@@ -198,6 +158,16 @@ export class MockChain implements ChainClient {
       const nonces = [...rec.realmNonces].map(([k, v]) => `| ${k} | ${v} |`).join('\n');
       return `# ${id}\n\n| | |\n|---|---|\n| status | ${rec.status} |\n| key ID | \`${keyId(rec.pk)}\` |\n\n| realm | next nonce |\n|---|---|\n${nonces}\n`;
     }
+    if (realm === r.pqnotary && path.startsWith('hash/')) {
+      const hash = path.slice(5);
+      const rows = this.attestations
+        .filter((a) => a.hash === hash)
+        .map(
+          (a) =>
+            `| ${a.height} | [${shortId(a.id)}](/r/slhgno/pqnotary:id/${a.id}) | \`${a.key}\` | [${a.hash.slice(0, 16)}...](/r/slhgno/pqnotary:hash/${a.hash}) | ${escapeCell(a.note)} |`,
+        );
+      return `# Document ${hash}\n\n${rows.length ? '| height | identity | key ID | document | note |\n|---|---|---|---|---|\n' + rows.join('\n') : 'No attestations here.'}\n`;
+    }
     if (realm === r.pqconfig) {
       return `# pqconfig\n\n| | |\n|---|---|\n| admin | \`${this.admin}\` |\n| pending admin | \`${this.pendingAdmin}\` |\n| message | ${escapeCell(this.message)} |\n`;
     }
@@ -211,6 +181,14 @@ export class MockChain implements ChainClient {
     switch (key) {
       case `${r.pqid}.StandaloneID`:
         return q(standaloneId(str(args[0]), fromB64(str(args[1]))));
+      case `${r.pqid}.DeadlineWindow`:
+        return `(${MAX_DEADLINE_WINDOW} int64)`;
+      case `${r.pqid}.EpochOf`:
+        return `(${this.ids.get(str(args[0]))?.epoch ?? 0n} uint64)`;
+      case `${r.pqid}.KeyOf`: {
+        const rec = this.ids.get(str(args[0]));
+        return rec ? `${q(rec.param)}\n${q(toB64(rec.pk))}` : `${q('')}\n${q('')}`;
+      }
       case `${r.pqid}.Status`: {
         const rec = this.ids.get(str(args[0]));
         return q(rec ? rec.status : 'none');
@@ -593,6 +571,7 @@ function setAction(msg: string) {
     throw new ChainError('pqconfig: message must be one line of at most 140 bytes');
   return `set-message|${msg}`;
 }
+/** As sanitize.TableCell: markdown.EscapeInline (a backslash before each special character), then \| . */
 function escapeCell(s: string) {
-  return s.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return s.replace(/[\\*_[\]()~>\-+.!`#<&|]/g, (c) => '\\' + c);
 }

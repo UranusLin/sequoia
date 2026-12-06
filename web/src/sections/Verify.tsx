@@ -1,12 +1,17 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { client, isPreview } from '../chain';
+import { config } from '../chain/config';
+import { reverifyPost } from '../flows/reverify';
+import { parseBoard, type BoardRow } from '../lib/render';
 import fixtures from '../fixtures/realm-fixtures.json';
-import { decodeAuto, toB64, utf8 } from '../lib/bytes';
+import { decodeAuto, toB64, toHex, utf8 } from '../lib/bytes';
 import { PQID_CONTEXT } from '../lib/message';
 import { P, traceVerify, type Trace } from '../crypto/slhTrace';
 import { verify as nobleVerify } from '../crypto/slh';
 import { CrossSection } from '../components/CrossSection';
 import { TraceLegend } from '../components/TraceLegend';
 import { Fig, Note, Plate } from '../components/ui';
+import { shortenId } from '../lib/ids';
 
 type Fx = keyof typeof fixtures.sigs;
 const names = Object.keys(fixtures.sigs) as Fx[];
@@ -104,6 +109,47 @@ export function Verify() {
     [ref, trace, inp],
   );
 
+  // ---- Verify a live post (chain configured only) ----
+  const [posts, setPosts] = useState<BoardRow[]>([]);
+  const [pick, setPick] = useState('');
+  const [live, setLive] = useState<{ busy?: boolean; sources?: string[]; error?: string } | null>(null);
+  const loadPosts = useCallback(async () => {
+    if (isPreview) return;
+    try {
+      setPosts(parseBoard(await client.render(config.realms.pqboard, '')));
+    } catch {
+      setPosts([]);
+    }
+  }, []);
+  useEffect(() => {
+    void Promise.resolve().then(loadPosts);
+    window.addEventListener('sequoia:board-changed', loadPosts);
+    return () => window.removeEventListener('sequoia:board-changed', loadPosts);
+  }, [loadPosts]);
+
+  async function verifyLive() {
+    const row = posts.find((p) => `${p.height}|${p.id}` === pick);
+    if (!row) return;
+    setLive({ busy: true });
+    try {
+      const r = await reverifyPost(client, config.realms, row, (pk, m, sg) =>
+        nobleVerify(pk, m, sg, utf8(PQID_CONTEXT)),
+      );
+      const next = {
+        pk: toHex(r.pk),
+        msg: toHex(r.msg),
+        sig: toB64(r.sig),
+        ctx: PQID_CONTEXT,
+        msgIsText: false,
+      };
+      setInp(next);
+      run(next);
+      setLive({ sources: r.sources });
+    } catch (e) {
+      setLive({ error: (e as Error).message });
+    }
+  }
+
   const set = (k: keyof Inputs) => (e: { target: { value: string } }) =>
     setInp({ ...inp, [k]: e.target.value });
 
@@ -130,8 +176,46 @@ export function Verify() {
     >
       <p>
         Paste a public key, a message and an SLH-DSA-SHA2-128s signature, in hex or base64, or load one of the
-        repository's signed fixtures. Everything runs in this page.
+        repository's signed fixtures{isPreview ? '' : ', or any post on the live board'}. Everything runs in
+        this page.
       </p>
+      {!isPreview && (
+        <div className="live-verify">
+          <div className="actions">
+            <label className="field field-inline">
+              <span>Live post</span>
+              <select value={pick} onChange={(e) => setPick(e.target.value)}>
+                <option value="">{posts.length ? 'choose a post…' : 'no posts on the board yet'}</option>
+                {posts.map((p) => (
+                  <option key={`${p.height}|${p.id}`} value={`${p.height}|${p.id}`}>
+                    height {p.height} · {shortenId(p.id)} ·{' '}
+                    {p.text.length > 40 ? `${p.text.slice(0, 40)}…` : p.text}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button type="button" className="btn" onClick={verifyLive} disabled={!pick || live?.busy}>
+              {live?.busy ? 'Fetching…' : 'Re-verify from the chain'}
+            </button>
+            <button type="button" className="link" onClick={loadPosts}>
+              reload posts
+            </button>
+          </div>
+          {live?.error && <p className="flow-error">{live.error}</p>}
+          {live?.sources && (
+            <ul className="sources small">
+              {live.sources.map((s) => (
+                <li key={s}>{s}</li>
+              ))}
+            </ul>
+          )}
+          <p className="small muted">
+            pqboard stores no signature, nonce or deadline with a post. The page takes the signature and
+            deadline from the post's transaction in its block, the key from <code>pqid.KeyOf</code> and the
+            nonce from pqid's activity log, then rebuilds the message.
+          </p>
+        </div>
+      )}
       <div className="verify-grid">
         <div className="verify-inputs">
           <div className="actions">

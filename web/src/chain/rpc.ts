@@ -1,9 +1,16 @@
 // RpcChain: Gno RPC (JSON-RPC abci_query on vm/qrender and vm/qeval, status,
-// tx) for reads, and the relayer for writes. Nothing here signs or builds
-// messages; it only moves bytes.
+// tx, block) for reads, and the relayer for writes. Nothing here signs or
+// builds messages; it only moves bytes.
 import { fromB64, fromHex, fromUtf8, toB64, utf8 } from '../lib/bytes';
 import { RelayerClient } from './relayer';
-import { ChainError, type ChainClient, type RelayResult, type TxStatus } from './types';
+import {
+  ChainError,
+  NodeDownError,
+  type ChainClient,
+  type RelayResult,
+  type RelayerHealth,
+  type TxStatus,
+} from './types';
 
 type Fetch = typeof fetch;
 
@@ -14,10 +21,19 @@ type AbciResponse = {
   error?: { message?: string; data?: string };
 };
 
+/** The realm's panic message: `Error.value` of a VM error, or the "VM panic:" line of the log. */
+export function abciError(base: { Error?: unknown; Log?: string }, what: string): string {
+  const e = base.Error as { value?: unknown } | null | undefined;
+  if (e && typeof e.value === 'string' && e.value) return e.value;
+  const m = /VM panic: ([^\n]+)/.exec(base.Log ?? '');
+  if (m) return m[1];
+  return (base.Log ?? '').split('\n')[0] || `${what} failed`;
+}
+
 export class RpcChain implements ChainClient {
   readonly kind = 'rpc' as const;
   readonly label: string;
-  private relayer: RelayerClient | null;
+  readonly relayer: RelayerClient | null;
 
   constructor(
     readonly rpcUrl: string,
@@ -30,12 +46,18 @@ export class RpcChain implements ChainClient {
   }
 
   private async rpc<T>(method: string, params: Record<string, unknown>): Promise<T> {
-    const r = await this.f(this.rpcUrl, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-    });
-    if (!r.ok) throw new ChainError(`${method}: HTTP ${r.status}`);
+    let r: Response;
+    try {
+      r = await this.f(this.rpcUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      });
+    } catch {
+      throw new NodeDownError(`The Gno node at ${this.rpcUrl} did not answer (${method}).`);
+    }
+    if (!r.ok)
+      throw new NodeDownError(`The Gno node at ${this.rpcUrl} answered HTTP ${r.status} (${method}).`);
     const j = (await r.json()) as T & { error?: { message?: string; data?: string } };
     if (j.error) throw new ChainError(`${method}: ${j.error.data || j.error.message}`);
     return j;
@@ -45,7 +67,7 @@ export class RpcChain implements ChainClient {
     const j = await this.rpc<AbciResponse>('abci_query', { path, data: toB64(utf8(data)) });
     const base = j.result?.response?.ResponseBase;
     if (!base) throw new ChainError(`${path}: malformed response`);
-    if (base.Error) throw new ChainError(base.Log || `${path} failed`);
+    if (base.Error) throw new ChainError(abciError(base, path));
     return base.Data ? fromUtf8(fromB64(base.Data)) : '';
   }
 
@@ -71,6 +93,17 @@ export class RpcChain implements ChainClient {
   async relay(realm: string, func: string, args: string[]): Promise<RelayResult> {
     if (!this.relayer) throw new ChainError('no relayer configured (VITE_RELAYER_URL)');
     return this.relayer.relay(realm, func, args);
+  }
+
+  relayerHealth(): Promise<RelayerHealth | null> {
+    return this.relayer ? this.relayer.health() : Promise.resolve(null);
+  }
+
+  async blockTxs(height: number): Promise<Uint8Array[]> {
+    const j = await this.rpc<{ result?: { block?: { data?: { txs?: string[] | null } } } }>('block', {
+      height: String(height),
+    });
+    return (j.result?.block?.data?.txs ?? []).map(fromB64);
   }
 
   async txStatus(hash: string): Promise<TxStatus> {

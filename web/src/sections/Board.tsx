@@ -7,7 +7,7 @@ import { useIdentity } from '../state/identity';
 import { useSignedCall } from '../state/useCall';
 import { KeyPanel } from '../components/KeyPanel';
 import { FlowLog } from '../components/FlowLog';
-import { Code, Fig, Note, Plate } from '../components/ui';
+import { Code, Fig, Id, Note, Plate } from '../components/ui';
 import { parseBoard, type BoardRow } from '../lib/render';
 import { utf8 } from '../lib/bytes';
 import { traceVerify } from '../crypto/slhTrace';
@@ -47,7 +47,10 @@ export function Board() {
   async function send() {
     if (!ident || !signer) return;
     const r = await post.run(postSpec(config.realms, ident.id, text, await deadlineFromNow(client)), signer);
-    if (r) load();
+    if (r) {
+      await load();
+      window.dispatchEvent(new Event('sequoia:board-changed'));
+    }
   }
 
   const res = post.state.result;
@@ -57,6 +60,7 @@ export function Board() {
   );
   const busy = !['idle', 'done', 'error'].includes(post.state.step);
   const cooldown = post.state.step === 'error' && post.state.error?.includes('cooldown');
+  const nextAt = cooldown ? /post again at height (\d+)/.exec(post.state.error ?? '')?.[1] : undefined;
 
   return (
     <Plate
@@ -66,9 +70,18 @@ export function Board() {
       title="Try it without a wallet"
       margin={
         <>
-          <Note label="Measured">
-            <code>pqid.Register</code> 48.9 M gas, <code>pqboard.Post</code> 54.2 M and 54.5 M, submitted by a
-            relayer on gnodev. Source: docs/e2e-gnodev.md, steps 3 and 11.
+          <Note label={isPreview ? 'Measured' : 'Gas'}>
+            {isPreview ? (
+              <>
+                <code>pqid.Register</code> 49.9 M and 51.4 M gas, <code>pqboard.Post</code> 53.6 M, submitted
+                by a relayer on gnodev. Source: docs/e2e-gnodev.md, steps 3 and 11.
+              </>
+            ) : (
+              <>
+                The receipt below shows the gas the node reported for your call, as the relayer returned it.
+                One SLH-DSA verification is most of it.
+              </>
+            )}
           </Note>
           <Note label="Signing time">
             {lastSignMs != null ? (
@@ -126,6 +139,12 @@ export function Board() {
             {busy ? 'Working…' : 'Sign and post'}
           </button>
           {!registered && <span className="small muted">Register a key first.</span>}
+          {cooldown && !isPreview && nextAt && (
+            <span className="small">
+              One post every 10 blocks: this identity may post again at height {nextAt} (a block every few
+              seconds).
+            </span>
+          )}
           {cooldown && isPreview && (
             <button
               type="button"
@@ -173,15 +192,26 @@ export function Board() {
           <p className="muted small">No posts yet{isPreview ? ' in this preview session' : ''}.</p>
         ) : (
           <ul className="posts">
-            {rows.map((r, i) => (
-              <li key={`${r.height}-${i}`}>
-                <p className="post-text">{r.text}</p>
-                <p className="mono small muted">
-                  height {r.height} · {r.id.slice(0, 14)}… · key {r.key}
-                </p>
-              </li>
-            ))}
+            {rows.map((r, i) => {
+              const mine = !!res && r.height === res.relay.height && r.id === ident?.id;
+              return (
+                <li key={`${r.height}-${i}`} className={mine ? 'post-mine' : ''}>
+                  <p className="post-text">{r.text}</p>
+                  <p className="small muted post-meta">
+                    <span className="mono">height {r.height}</span> · <Id id={r.id} /> ·{' '}
+                    <span className="mono">key {r.key}</span>
+                    {mine && <span className="tag tag-live">your post, read back from the realm</span>}
+                  </p>
+                </li>
+              );
+            })}
           </ul>
+        )}
+        {!isPreview && (
+          <p className="small muted">
+            Read from <code>{config.realms.pqboard}</code>'s <code>Render</code> through{' '}
+            <code>vm/qrender</code>. Re-verify any of these posts on <a href="#verify">Plate VIII</a>.
+          </p>
         )}
       </div>
       <Code label="r/pqboard · the realm side">{gno}</Code>

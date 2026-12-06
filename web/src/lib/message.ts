@@ -85,6 +85,9 @@ export type Expect = {
   payload: Uint8Array;
   /** SHA-256 of the key that will sign: the message must name it (pqid v3). */
   keyHash: Uint8Array;
+  /** The node's height and pqid.DeadlineWindow(): the deadline must be in [height, height + window]. */
+  height?: number;
+  window?: number;
 };
 
 /** Returns a list of mismatches; empty means the message is what was asked for. */
@@ -100,6 +103,12 @@ export function checkMessage(m: PqidMessage, want: Expect): string[] {
   cmp('caller realm', m.caller, want.caller);
   cmp('identity', m.id, want.id);
   cmp('deadline', m.deadline.toString(), String(want.deadline));
+  if (want.height != null && m.deadline < BigInt(want.height))
+    bad.push(`deadline: ${m.deadline} has already passed (height ${want.height})`);
+  if (want.height != null && want.window != null && m.deadline > BigInt(want.height + want.window))
+    bad.push(
+      `deadline: ${m.deadline} is more than ${want.window} blocks (pqid.DeadlineWindow) after height ${want.height}`,
+    );
   if (!equalBytes(m.keyHash, want.keyHash))
     bad.push('key: the message names another key than the one about to sign');
   if (!equalBytes(m.payload, want.payload)) {

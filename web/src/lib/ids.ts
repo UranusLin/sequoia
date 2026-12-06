@@ -32,3 +32,7 @@ export const PARAM_128S = 'SLH-DSA-SHA2-128s';
 /** pqid.ShortID: how Render pages print an ID. */
 export const shortId = (id: string): string =>
   id.length <= 16 ? id : `${id.slice(0, 10)}...${id.slice(-4)}`;
+
+/** pqid.ShortID with an ellipsis, for display ("pq1f4efe59…2c77"); the full ID goes in title and copy. */
+export const shortenId = (id: string): string =>
+  id.length <= 16 ? id : `${id.slice(0, 10)}…${id.slice(-4)}`;

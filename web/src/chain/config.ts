@@ -13,6 +13,12 @@ export type SiteConfig = {
   rpcUrl: string;
   chainId: string;
   relayerUrl: string;
+  /** tools/demo-funder: one fixed vault deposit per visitor identity (local testnet demo only). */
+  demoFunderUrl: string;
+  /** A pre-funded demo identity set up by tools/dev-stack.sh (read-only for visitors). */
+  demoIdentity: string;
+  /** The demo council's number, shown read-only. */
+  demoCouncil: number | null;
   realms: Realms;
 };
 
@@ -23,6 +29,9 @@ export const config: SiteConfig = {
   rpcUrl: env.VITE_GNO_RPC_URL?.trim() ?? '',
   chainId: env.VITE_GNO_CHAIN_ID?.trim() || 'dev',
   relayerUrl: env.VITE_RELAYER_URL?.trim() ?? '',
+  demoFunderUrl: env.VITE_DEMO_FUNDER_URL?.trim() ?? '',
+  demoIdentity: env.VITE_DEMO_IDENTITY?.trim() ?? '',
+  demoCouncil: /^\d+$/.test(env.VITE_DEMO_COUNCIL?.trim() ?? '') ? Number(env.VITE_DEMO_COUNCIL) : null,
   realms: {
     pqid: env.VITE_REALM_PQID || `${ns}/pqid`,
     pqboard: env.VITE_REALM_PQBOARD || `${ns}/pqboard`,

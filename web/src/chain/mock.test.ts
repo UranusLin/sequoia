@@ -55,7 +55,7 @@ describe('MockChain encoder matches the repo fixtures byte for byte', () => {
       fx('pqboard/k4_p0').sig,
     ]);
     expect(res.preview).toBe(true);
-    expect(res.gasUsed).toBe(54_203_429);
+    expect(res.gasUsed).toBe(53_561_829);
     expect(await chain.render(R.pqboard, '')).toContain(text);
     // replay is refused: the nonce moved
     await expect(

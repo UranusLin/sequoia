@@ -7,7 +7,7 @@ import { fromB64, toB64, utf8 } from '../lib/bytes';
 import { checkMessage, goString, keyPayload, parseMessage, type PqidMessage } from '../lib/message';
 import { standaloneId, PARAM_128S } from '../lib/ids';
 import type { Realms } from '../chain/config';
-import { ChainError, evalString, type ChainClient, type RelayResult } from '../chain/types';
+import { ChainError, evalInt, evalString, type ChainClient, type RelayResult } from '../chain/types';
 
 export type Signer = {
   pk: Uint8Array;
@@ -16,7 +16,11 @@ export type Signer = {
 
 export type Step = 'digest' | 'check' | 'sign' | 'relay' | 'done';
 
+/** What the check was made against, shown in the flow log. */
+export type CheckContext = { height: number; window: number };
+
 export type SignedCallResult = {
+  context: CheckContext;
   message: PqidMessage;
   messageBytes: Uint8Array;
   sig: Uint8Array;
@@ -48,13 +52,14 @@ export async function signedCall(
   realms: Realms,
   spec: CallSpec,
   signer: Signer,
-  onStep: (s: Step, m?: PqidMessage) => void = () => {},
+  onStep: (s: Step, m?: PqidMessage, c?: CheckContext) => void = () => {},
 ): Promise<SignedCallResult> {
   onStep('digest');
   const raw = await client.eval(spec.digestRealm ?? spec.realm, spec.digest);
   const messageBytes = fromB64(evalString(raw));
   const message = parseMessage(messageBytes);
-  onStep('check', message);
+  const context = { height: await client.height(), window: await deadlineWindow(client, realms) };
+  onStep('check', message, context);
   const bad = checkMessage(message, {
     chainId: client.chainId,
     pqidPath: realms.pqid,
@@ -64,6 +69,8 @@ export async function signedCall(
     deadline: spec.deadline,
     payload: spec.payload,
     keyHash: sha256(signer.pk),
+    height: context.height,
+    window: context.window,
   });
   if (bad.length) throw new ChainError(`refused to sign: ${bad.join('; ')}`);
   onStep('sign', message);
@@ -75,7 +82,18 @@ export async function signedCall(
     ...(spec.argsAfter ?? []),
   ]);
   onStep('done', message);
-  return { message, messageBytes, sig, relay };
+  return { context, message, messageBytes, sig, relay };
+}
+
+const windows = new WeakMap<ChainClient, number>();
+
+/** pqid.DeadlineWindow(), read from the realm once per client. */
+export async function deadlineWindow(client: ChainClient, realms: Realms): Promise<number> {
+  const known = windows.get(client);
+  if (known != null) return known;
+  const w = evalInt(await client.eval(realms.pqid, 'DeadlineWindow()'));
+  windows.set(client, w);
+  return w;
 }
 
 export async function deadlineFromNow(client: ChainClient): Promise<number> {

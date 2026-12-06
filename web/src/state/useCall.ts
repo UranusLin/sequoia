@@ -1,10 +1,12 @@
 // Runs one signed call and exposes its progress for FlowLog.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { client } from '../chain';
+import { client as defaultClient } from '../chain';
 import { config } from '../chain/config';
+import type { ChainClient } from '../chain/types';
 import {
   signedCall,
   type CallSpec,
+  type CheckContext,
   type SignedCallResult,
   type Signer,
   type Step,
@@ -14,14 +16,22 @@ import type { PqidMessage } from '../lib/message';
 export type CallState = {
   step: Step | 'idle' | 'error';
   message?: PqidMessage;
+  context?: CheckContext;
+  /** The call that was signed, for the "submit it yourself" text. */
+  spec?: CallSpec;
   signStarted?: number;
   signMs?: number;
   result?: SignedCallResult;
   error?: string;
+  /** The thrown error itself (a RelayError carries the status and the signed call). */
+  cause?: unknown;
+  /** Whether this run talked to the offline simulator. */
+  preview: boolean;
 };
 
-export function useSignedCall() {
-  const [s, setS] = useState<CallState>({ step: 'idle' });
+export function useSignedCall(client: ChainClient = defaultClient) {
+  const preview = client.kind === 'mock';
+  const [s, setS] = useState<CallState>({ step: 'idle', preview });
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -30,37 +40,41 @@ export function useSignedCall() {
     };
   }, []);
 
-  const run = useCallback(async (spec: CallSpec, signer: Signer) => {
-    setS({ step: 'digest' });
-    let t0 = 0;
-    const timed: Signer = {
-      pk: signer.pk,
-      sign: async (m) => {
-        t0 = performance.now();
-        const sig = await signer.sign(m);
-        if (alive.current) setS((p) => ({ ...p, signMs: performance.now() - t0 }));
-        return sig;
-      },
-    };
-    try {
-      const result = await signedCall(client, config.realms, spec, timed, (step, message) => {
-        if (!alive.current) return;
-        setS((p) => ({
-          ...p,
-          step,
-          message: message ?? p.message,
-          signStarted: step === 'sign' ? performance.now() : p.signStarted,
-        }));
-      });
-      if (alive.current) setS((p) => ({ ...p, step: 'done', result }));
-      return result;
-    } catch (e) {
-      if (alive.current) setS((p) => ({ ...p, step: 'error', error: (e as Error).message }));
-      return null;
-    }
-  }, []);
+  const run = useCallback(
+    async (spec: CallSpec, signer: Signer) => {
+      setS({ step: 'digest', spec, preview });
+      let t0 = 0;
+      const timed: Signer = {
+        pk: signer.pk,
+        sign: async (m) => {
+          t0 = performance.now();
+          const sig = await signer.sign(m);
+          if (alive.current) setS((p) => ({ ...p, signMs: performance.now() - t0 }));
+          return sig;
+        },
+      };
+      try {
+        const result = await signedCall(client, config.realms, spec, timed, (step, message, context) => {
+          if (!alive.current) return;
+          setS((p) => ({
+            ...p,
+            step,
+            message: message ?? p.message,
+            context: context ?? p.context,
+            signStarted: step === 'sign' ? performance.now() : p.signStarted,
+          }));
+        });
+        if (alive.current) setS((p) => ({ ...p, step: 'done', result }));
+        return result;
+      } catch (e) {
+        if (alive.current) setS((p) => ({ ...p, step: 'error', error: (e as Error).message, cause: e }));
+        return null;
+      }
+    },
+    [client, preview],
+  );
 
-  const reset = useCallback(() => setS({ step: 'idle' }), []);
+  const reset = useCallback(() => setS({ step: 'idle', preview }), [preview]);
   return { state: s, run, reset };
 }
 

@@ -47,7 +47,7 @@ export function Hero() {
           <div>
             <dt>one signed post</dt>
             <dd>
-              54.2 <span>M gas</span>
+              53.6 <span>M gas</span>
             </dd>
             <p className="src">
               measured on a local chain: gnodev, Gno v1.8.1, one run (docs/e2e-gnodev.md). The verification

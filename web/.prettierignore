@@ -2,3 +2,5 @@ dist
 screenshots
 src/fixtures
 pnpm-lock.yaml
+dist-live
+test-results

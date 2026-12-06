@@ -1,10 +1,13 @@
 // Plates IV-VII: vault, notary, council, admin. Each: what it shows, a flow
-// where the browser can run it, and the lines of Gno a realm needs.
-import { useState, type ReactNode } from 'react';
-import { client, isPreview } from '../chain';
+// where the browser can run it, and the lines of Gno a realm needs. With a
+// chain configured, vault and notary run live; council and admin show the
+// chain's state read-only, plus a walkthrough on the in-page simulator that is
+// labelled as such.
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { client, isPreview, walkthrough } from '../chain';
 import { config } from '../chain/config';
 import type { MockChain } from '../chain/mock';
-import { evalInt } from '../chain/types';
+import { evalInt, evalString, evalStrings, type ChainClient } from '../chain/types';
 import {
   approveSpec,
   attestSpec,
@@ -14,46 +17,117 @@ import {
   setMessageSpec,
   signedCall,
   withdrawSpec,
+  type Signer,
 } from '../flows/signedCall';
 import { useIdentity } from '../state/identity';
 import { makeSigner, type Ident } from '../flows/signers';
 import { useSignedCall } from '../state/useCall';
 import { FlowLog } from '../components/FlowLog';
-import { Code, Note, Plate } from '../components/ui';
+import { Code, Id, Note, Plate } from '../components/ui';
 import { goString } from '../lib/message';
 import { toHex, utf8 } from '../lib/bytes';
 import { workerKeygen } from '../crypto/signer';
 import { standaloneId, PARAM_128S } from '../lib/ids';
+import { keyValues, parseCouncil, parseNotary, type Attestation, type CouncilView } from '../lib/render';
 
-const mock = () => client as MockChain;
+const fmt = (n: number) => n.toLocaleString('en-US');
 
-function NeedsKey({ children }: { children: ReactNode }) {
+function NeedsKey({ children, what }: { children: ReactNode; what?: string }) {
   const { registered } = useIdentity();
   if (registered) return <>{children}</>;
   return (
     <p className="needs-key">
-      Needs a registered identity: generate and register one in <a href="#board">Plate III</a>, then come
-      back.
+      {what ?? 'Needs a registered identity'}: generate and register one in <a href="#board">Plate III</a>,
+      then come back.
     </p>
+  );
+}
+
+function LiveTag({ children }: { children?: ReactNode }) {
+  return <span className="tag tag-live">{children ?? 'live'}</span>;
+}
+
+function PreviewTag({ children }: { children?: ReactNode }) {
+  return <span className="tag">{children ?? 'simulated in this page'}</span>;
+}
+
+/** Registers the visitor's key in the walkthrough simulator (a real signature, checked by the simulator). */
+async function ensureInWalkthrough(ident: Ident, signer: Signer) {
+  const st = evalString(await walkthrough.eval(config.realms.pqid, `Status(${goString(ident.id)})`));
+  if (st === 'active') return;
+  await signedCall(
+    walkthrough,
+    config.realms,
+    registerSpec(config.realms, ident.pk, await deadlineFromNow(walkthrough)),
+    signer,
   );
 }
 
 // ---------------------------------------------------------------- Vault
 
+type FundResult = {
+  amountUgnot: number;
+  height: number | null;
+  gasUsed: number | null;
+  txHash: string | null;
+};
+
+async function demoFund(id: string): Promise<FundResult> {
+  let r: Response;
+  try {
+    r = await fetch(config.demoFunderUrl.replace(/\/+$/, '') + '/v1/fund', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id }),
+    });
+  } catch {
+    throw new Error(`The demo funder at ${config.demoFunderUrl} did not answer.`);
+  }
+  const body = (await r.json().catch(() => ({}))) as Partial<FundResult> & { error?: string };
+  if (!r.ok) throw new Error(body.error ?? `demo funder: HTTP ${r.status}`);
+  return body as FundResult;
+}
+
+async function balanceOf(c: ChainClient, id: string) {
+  return evalInt(await c.eval(config.realms.pqvault, `BalanceOf(${goString(id)})`));
+}
+
 export function Vault() {
   const { ident, signer } = useIdentity();
   const call = useSignedCall();
   const [to, setTo] = useState('g1v4exjmjlta047h6lta047h6lta047h6lv8sj8d');
-  const [amount, setAmount] = useState('1000000');
+  const [amount, setAmount] = useState('250000');
   const [balance, setBalance] = useState<number | null>(null);
+  const [demoBalance, setDemoBalance] = useState<number | null>(null);
+  const [fund, setFund] = useState<{ busy?: boolean; ok?: FundResult; error?: string }>({});
+  const [err, setErr] = useState('');
 
-  async function refresh() {
+  const refresh = useCallback(async () => {
+    try {
+      if (config.demoIdentity && !isPreview) setDemoBalance(await balanceOf(client, config.demoIdentity));
+      if (ident) setBalance(await balanceOf(client, ident.id));
+      setErr('');
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  }, [ident]);
+  useEffect(() => {
+    void Promise.resolve().then(refresh);
+  }, [refresh]);
+
+  async function previewCredit() {
     if (!ident) return;
-    setBalance(evalInt(await client.eval(config.realms.pqvault, `BalanceOf(${goString(ident.id)})`)));
+    (client as MockChain).previewDeposit(ident.id, 5_000_000);
+    refresh();
   }
-  async function deposit() {
+  async function liveFund() {
     if (!ident) return;
-    mock().previewDeposit(ident.id, 5_000_000);
+    setFund({ busy: true });
+    try {
+      setFund({ ok: await demoFund(ident.id) });
+    } catch (e) {
+      setFund({ error: (e as Error).message });
+    }
     refresh();
   }
   async function withdraw() {
@@ -65,6 +139,7 @@ export function Vault() {
     refresh();
   }
 
+  const funder = !isPreview && !!config.demoFunderUrl;
   return (
     <Plate
       id="vault"
@@ -74,12 +149,16 @@ export function Vault() {
       margin={
         <>
           <Note label="Measured">
-            <code>Withdraw</code> 56.1–56.5 M gas over three runs; a withdrawal with a zero signature failed
-            in its block at 49.6 M, balance unchanged (docs/e2e-gnodev.md, steps 5–12).
+            <code>Withdraw</code> 55.5–56.7 M gas on gnodev; a withdrawal with a zero signature failed in its
+            block at 49.0 M, balance unchanged (docs/e2e-gnodev.md, steps 5–12).
           </Note>
           <Note label="Deposits">
-            <code>Deposit</code> must be a direct call that sends ugnot, so it cannot go through the relayer.{' '}
-            {isPreview ? 'The preview credits 5 GNOT directly.' : 'Use gnokey (command below).'}
+            <code>Deposit</code> must be a direct call that sends ugnot, so the relayer cannot make it.{' '}
+            {isPreview
+              ? 'The preview credits 5 GNOT directly.'
+              : funder
+                ? 'On this local testnet a separate demo funder (tools/demo-funder) makes one fixed deposit per identity from its own throwaway key. It can only call Deposit, for an active pq1 identity, once each.'
+                : 'Use gnokey (command below) from any funded account.'}
           </Note>
           <Note label="Limit">
             If the key is lost or revoked, the balance stays in the vault for good. There is no recovery path
@@ -93,20 +172,52 @@ export function Vault() {
         current key, naming recipient, amount and deadline, can withdraw. An account key alone, even the one
         that bound the identity, cannot.
       </p>
+      {!isPreview && config.demoIdentity && (
+        <div className="readout">
+          <p className="label">
+            Demo identity <LiveTag />
+          </p>
+          <p className="small">
+            <Id id={config.demoIdentity} /> holds{' '}
+            <strong className="mono">{demoBalance == null ? '–' : `${fmt(demoBalance)} ugnot`}</strong>,
+            funded by the dev stack. You cannot withdraw it: you do not hold its key, and no account can sign
+            for it. That is the point.
+          </p>
+        </div>
+      )}
       <NeedsKey>
         <div className="form-grid">
-          <p className="mono small">
-            balance {balance == null ? '–' : `${balance.toLocaleString('en-US')} ugnot`}{' '}
+          <p className="small">
+            Your identity's balance{' '}
+            <strong className="mono">{balance == null ? '–' : `${fmt(balance)} ugnot`}</strong>{' '}
+            {!isPreview && <LiveTag>read from the realm</LiveTag>}{' '}
             <button type="button" className="link" onClick={refresh}>
               check
             </button>
           </p>
           {isPreview ? (
-            <button type="button" className="btn" onClick={deposit}>
-              Credit 5,000,000 ugnot (preview only)
-            </button>
+            <div className="actions">
+              <button type="button" className="btn" onClick={previewCredit}>
+                Credit 5,000,000 ugnot (preview only)
+              </button>
+            </div>
+          ) : funder ? (
+            <div className="actions">
+              <button type="button" className="btn" onClick={liveFund} disabled={fund.busy || !!fund.ok}>
+                {fund.busy ? 'Funding…' : 'Fund my identity (testnet demo, 1,000,000 ugnot)'}
+              </button>
+              {fund.ok && (
+                <span className="small mono">
+                  deposited {fmt(fund.ok.amountUgnot)} ugnot at height {fund.ok.height ?? '?'}, gas{' '}
+                  {fund.ok.gasUsed != null ? fmt(fund.ok.gasUsed) : '?'}
+                </span>
+              )}
+              {fund.error && <span className="flow-error small">{fund.error}</span>}
+            </div>
           ) : (
-            <Code>{`gnokey maketx call -pkgpath ${config.realms.pqvault} -func Deposit -args ${ident?.id ?? '<id>'} -send 5000000ugnot ...`}</Code>
+            <Code
+              wrap
+            >{`gnokey maketx call -pkgpath ${config.realms.pqvault} -func Deposit -args ${ident?.id ?? '<id>'} -send 1000000ugnot -gas-fee 1000000ugnot -gas-wanted 30000000 -broadcast -chainid ${config.chainId} -remote <node> <your key>`}</Code>
           )}
           <label className="field">
             <span>Recipient address</span>
@@ -126,6 +237,7 @@ export function Vault() {
             </button>
           </div>
         </div>
+        {err && <p className="flow-error">{err}</p>}
         <FlowLog state={call.state} title="Withdraw · pqvault.Withdraw" />
       </NeedsKey>
       <Code label="r/pqvault">{`func Withdraw(cur realm, id string, to address, amount int64, deadline int64, sig []byte) {
@@ -139,20 +251,46 @@ export function Vault() {
 
 // ---------------------------------------------------------------- Notary
 
+async function sha256Hex(bytes: Uint8Array) {
+  return toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as BufferSource)));
+}
+
 export function Notary() {
   const { ident, signer } = useIdentity();
   const call = useSignedCall();
   const [doc, setDoc] = useState('Sequoia release notes, v0.1');
   const [hash, setHash] = useState('');
+  const [source, setSource] = useState('');
   const [note, setNote] = useState('reviewed and approved');
+  const [drag, setDrag] = useState(false);
+  const [lookup, setLookup] = useState<{ hash: string; rows?: Attestation[]; error?: string } | null>(null);
 
-  async function hashText(bytes: Uint8Array) {
-    const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as BufferSource));
-    setHash(toHex(d));
+  async function hashBytes(bytes: Uint8Array, from: string) {
+    setHash(await sha256Hex(bytes));
+    setSource(from);
+    setLookup(null);
+  }
+  async function onFile(f: File | undefined) {
+    if (f) await hashBytes(new Uint8Array(await f.arrayBuffer()), `file “${f.name}”, ${fmt(f.size)} bytes`);
   }
   async function attest() {
     if (!ident || !signer || !hash) return;
-    await call.run(attestSpec(config.realms, ident.id, hash, note, await deadlineFromNow(client)), signer);
+    const r = await call.run(
+      attestSpec(config.realms, ident.id, hash, note, await deadlineFromNow(client)),
+      signer,
+    );
+    if (r) look(hash);
+  }
+  async function look(h = hash) {
+    if (!/^[0-9a-f]{64}$/.test(h)) {
+      setLookup({ hash: h, error: 'A document hash is 64 lower-case hex digits.' });
+      return;
+    }
+    try {
+      setLookup({ hash: h, rows: parseNotary(await client.render(config.realms.pqnotary, `hash/${h}`)) });
+    } catch (e) {
+      setLookup({ hash: h, error: (e as Error).message });
+    }
   }
 
   return (
@@ -164,11 +302,12 @@ export function Notary() {
       margin={
         <>
           <Note label="Measured">
-            <code>Attest</code> 56.8 M gas; an attestation past its deadline failed in its block at 5.5 M,
-            before any signature work (docs/e2e-gnodev.md, steps 10 and 15).
+            <code>Attest</code> 56.4 M gas on gnodev; an attestation past its deadline failed in its block at
+            5.7 M, before any signature work (docs/e2e-gnodev.md, steps 10 and 15).
           </Note>
           <Note label="Privacy">
-            Only the SHA-256 hash leaves this page. The document itself is hashed here with WebCrypto.
+            The file is read and hashed in this page with WebCrypto. It is never uploaded; only its SHA-256
+            hash is signed and sent.
           </Note>
         </>
       }
@@ -177,29 +316,41 @@ export function Notary() {
         <code>r/pqnotary</code> stores an identity's attestation of a document hash with a short note, listed
         by document and by identity. Two identities can attest the same document.
       </p>
-      <NeedsKey>
-        <div className="form-grid">
+      <div className="form-grid">
+        <label
+          className={`dropzone ${drag ? 'is-over' : ''}`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDrag(true);
+          }}
+          onDragLeave={() => setDrag(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDrag(false);
+            void onFile(e.dataTransfer.files?.[0]);
+          }}
+        >
+          <span className="dropzone-title">Drop a file here, or choose one</span>
+          <span className="small muted">Hashed in this page. The file never leaves it.</span>
+          <input type="file" className="sr-only" onChange={(e) => void onFile(e.target.files?.[0])} />
+        </label>
+        <details className="text-doc">
+          <summary>…or hash a piece of text</summary>
           <label className="field">
-            <span>Document text (or choose a file)</span>
+            <span>Document text</span>
             <textarea rows={2} value={doc} onChange={(e) => setDoc(e.target.value)} />
           </label>
           <div className="actions">
-            <button type="button" className="btn" onClick={() => hashText(utf8(doc))}>
+            <button type="button" className="btn" onClick={() => hashBytes(utf8(doc), 'the text above')}>
               Hash the text
             </button>
-            <label className="btn btn-file">
-              Hash a file
-              <input
-                type="file"
-                className="sr-only"
-                onChange={async (e) => {
-                  const f = e.target.files?.[0];
-                  if (f) hashText(new Uint8Array(await f.arrayBuffer()));
-                }}
-              />
-            </label>
           </div>
-          <p className="mono small wrap">SHA-256 {hash || '–'}</p>
+        </details>
+        <p className="mono small wrap hash-out">
+          SHA-256 {hash || '–'}
+          {source && <span className="muted"> · {source}</span>}
+        </p>
+        <NeedsKey what="Attesting needs a registered identity">
           <label className="field">
             <span>Note (at most 140 bytes)</span>
             <input value={note} maxLength={140} onChange={(e) => setNote(e.target.value)} />
@@ -209,9 +360,53 @@ export function Notary() {
               Sign and attest
             </button>
           </div>
+        </NeedsKey>
+        <div className="actions">
+          <button type="button" className="btn" onClick={() => look()} disabled={!hash}>
+            Look up this hash
+          </button>
+          <span className="small muted">Reading needs no key.</span>
         </div>
-        <FlowLog state={call.state} title="Attest · pqnotary.Attest" />
-      </NeedsKey>
+      </div>
+      <FlowLog state={call.state} title="Attest · pqnotary.Attest" />
+      {lookup && (
+        <div className="lookup" aria-live="polite">
+          <p className="label">
+            Document {lookup.hash.slice(0, 16)}… {!isPreview && <LiveTag>read from the realm</LiveTag>}
+            {isPreview && <PreviewTag />}
+          </p>
+          {lookup.error ? (
+            <p className="flow-error">{lookup.error}</p>
+          ) : lookup.rows && lookup.rows.length ? (
+            <div className="table-wrap">
+              <table className="data">
+                <thead>
+                  <tr>
+                    <th>height</th>
+                    <th>identity</th>
+                    <th>key ID</th>
+                    <th>note</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {lookup.rows.map((a, i) => (
+                    <tr key={i}>
+                      <td className="mono">{a.height}</td>
+                      <td>
+                        <Id id={a.id} />
+                      </td>
+                      <td className="mono">{a.key}</td>
+                      <td>{a.note}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="small">No attestations of this document yet.</p>
+          )}
+        </div>
+      )}
       <Code label="r/pqnotary">{`payload := attestPayload(docHash, note)                // "attest|<64 hex>|<note>"
 _, key := pqid.Authorize(cross(cur), id, deadline, payload, sig)`}</Code>
     </Plate>
@@ -220,33 +415,121 @@ _, key := pqid.Authorize(cross(cur), id, deadline, payload, sig)`}</Code>
 
 // ---------------------------------------------------------------- Council
 
+function LiveCouncil() {
+  const [view, setView] = useState<CouncilView | null>(null);
+  const [err, setErr] = useState('');
+  const load = useCallback(async () => {
+    if (config.demoCouncil == null) return;
+    try {
+      setView(parseCouncil(await client.render(config.realms.pqcouncil, `council/${config.demoCouncil}`)));
+      setErr('');
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  }, []);
+  useEffect(() => {
+    void Promise.resolve().then(load);
+  }, [load]);
+  if (config.demoCouncil == null)
+    return <p className="muted small">No demo council is configured (VITE_DEMO_COUNCIL).</p>;
+  return (
+    <div className="readout">
+      <p className="label">
+        {view?.title ?? `Council ${config.demoCouncil}`} <LiveTag>read-only, from the realm</LiveTag>{' '}
+        <button type="button" className="link" onClick={load}>
+          reload
+        </button>
+      </p>
+      {err && <p className="flow-error">{err}</p>}
+      {view && (
+        <>
+          <p className="small">
+            Threshold {view.threshold} · {view.status}
+          </p>
+          <div className="table-wrap">
+            <table className="data">
+              <thead>
+                <tr>
+                  <th>member</th>
+                  <th>pqid status</th>
+                  <th>confirmed</th>
+                </tr>
+              </thead>
+              <tbody>
+                {view.members.map((m) => (
+                  <tr key={m.id}>
+                    <td>
+                      <Id id={m.id} />
+                    </td>
+                    <td>{m.status}</td>
+                    <td>{m.confirmed}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="table-wrap">
+            <table className="data">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>approvals</th>
+                  <th>text</th>
+                </tr>
+              </thead>
+              <tbody>
+                {view.proposals.map((p) => (
+                  <tr key={p.n}>
+                    <td className="mono">{p.n}</td>
+                    <td className="nowrap">{p.approvals}</td>
+                    <td>{p.text}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="small muted">
+            Approving needs a member's key, and you hold neither. Creating a council (<code>NewCouncil</code>)
+            is an ordinary account call that the relayer does not make. So this view is read-only; the
+            walkthrough below runs the same calls in the page.
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
 type CouncilState = { second: Ident; council: number; proposal: number | null; text: string };
 
 export function Council() {
   const { ident, signer } = useIdentity();
-  const call = useSignedCall();
+  const call = useSignedCall(walkthrough);
   const [setup, setSetup] = useState<CouncilState | null>(null);
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
   const [tally, setTally] = useState<{ approvals: string[]; passedAt: number } | null>(null);
+  const w = walkthrough;
 
   async function prepare() {
-    if (!ident) return;
+    if (!ident || !signer) return;
     setErr('');
     try {
+      if (!isPreview) {
+        setBusy('Registering your key in the in-page simulator…');
+        await ensureInWalkthrough(ident, signer);
+      }
       setBusy('Generating and registering a second key…');
       const k = await workerKeygen();
       const second: Ident = { pk: k.pk, sk: k.sk, id: standaloneId(PARAM_128S, k.pk) };
-      const s2 = makeSigner(second);
       await signedCall(
-        client,
+        w,
         config.realms,
-        registerSpec(config.realms, second.pk, await deadlineFromNow(client)),
-        s2,
+        registerSpec(config.realms, second.pk, await deadlineFromNow(w)),
+        makeSigner(second),
       );
       setBusy('Creating a 2-of-2 council…');
       const text = 'Adopt post-quantum approval for the treasury';
-      const c = await client.relay(config.realms.pqcouncil, 'NewCouncil', [`${ident.id},${second.id}`, '2']);
+      const c = await w.relay(config.realms.pqcouncil, 'NewCouncil', [`${ident.id},${second.id}`, '2']);
       setSetup({ second, council: c.returned ?? 0, proposal: null, text });
       setTally({ approvals: [], passedAt: 0 });
     } catch (e) {
@@ -259,11 +542,11 @@ export function Council() {
   async function propose() {
     if (!setup || !ident || !signer) return;
     const r = await call.run(
-      proposeSpec(config.realms, setup.council, ident.id, setup.text, await deadlineFromNow(client)),
+      proposeSpec(config.realms, setup.council, ident.id, setup.text, await deadlineFromNow(w)),
       signer,
     );
     if (r?.relay.returned == null) return;
-    const pr = mock().proposal(setup.council, r.relay.returned);
+    const pr = w.proposal(setup.council, r.relay.returned);
     setSetup({ ...setup, proposal: r.relay.returned });
     setTally({ approvals: pr.approvals, passedAt: pr.passedAt });
   }
@@ -277,11 +560,11 @@ export function Council() {
         setup.proposal,
         setup.text,
         setup.second.id,
-        await deadlineFromNow(client),
+        await deadlineFromNow(w),
       ),
       makeSigner(setup.second),
     );
-    const pr = mock().proposal(setup.council, setup.proposal);
+    const pr = w.proposal(setup.council, setup.proposal);
     setTally({ approvals: pr.approvals, passedAt: pr.passedAt });
   }
 
@@ -296,13 +579,12 @@ export function Council() {
       margin={
         <>
           <Note label="Measured">
-            <code>Approve</code> 55.0 M and 58.5 M gas; the council reached 2 of 3 on gnodev, and a third
-            approval after it passed was refused (docs/e2e-gnodev.md, step 13).
+            <code>Propose</code> 56.5 M and <code>Approve</code> 57.6 M gas on gnodev; a third approval after
+            the proposal passed was refused (docs/e2e-gnodev.md, step 13).
           </Note>
           <Note label="Relayer">
             <code>Propose</code> and <code>Approve</code> are signed and relayed. <code>NewCouncil</code> is
-            an ordinary account call, not on the relayer's allowlist.{' '}
-            {isPreview ? 'The preview runs it directly.' : 'Create the council with gnokey.'}
+            an ordinary account call, not on the relayer's allowlist.
           </Note>
         </>
       }
@@ -312,58 +594,61 @@ export function Council() {
         it. A member proposes with a signature, which counts as its approval. Each approval signs council,
         proposal and text, so it cannot be moved to another proposal with the same words.
       </p>
-      <NeedsKey>
-        {!isPreview ? (
-          <p className="muted">
-            On a chain, create the council with gnokey. The live propose and approve forms are not built in
-            this round.
+      {!isPreview && <LiveCouncil />}
+      <div className={isPreview ? '' : 'walkthrough'}>
+        {!isPreview && (
+          <p className="label">
+            Walkthrough <PreviewTag>simulated in this page, not on the chain</PreviewTag>
           </p>
-        ) : !setup ? (
-          <div className="actions">
-            <button type="button" className="btn btn-primary" onClick={prepare} disabled={!!busy}>
-              Set up a 2-of-2 council (you and a second browser key)
-            </button>
-            {busy && <span className="small">{busy}</span>}
-          </div>
-        ) : (
-          <div className="council">
-            <p className="mono small">
-              council {setup.council} ·{' '}
-              {setup.proposal == null ? 'no proposal yet' : `proposal ${setup.proposal}`} · “{setup.text}”
-            </p>
-            <ul className="tally">
-              <li className={approved(ident!.id) ? 'ok' : ''}>
-                you, {ident!.id.slice(0, 12)}… {approved(ident!.id) ? '· approved' : ''}
-              </li>
-              <li className={approved(setup.second.id) ? 'ok' : ''}>
-                second key, {setup.second.id.slice(0, 12)}… {approved(setup.second.id) ? '· approved' : ''}
-              </li>
-            </ul>
-            <p className="tally-state">
-              {tally?.passedAt ? (
-                <strong className="ok">Passed at height {tally.passedAt}.</strong>
-              ) : (
-                `${tally?.approvals.length ?? 0} of 2, open`
-              )}
-            </p>
-            <div className="actions">
-              <button type="button" className="btn" onClick={propose} disabled={setup.proposal != null}>
-                Propose as you (counts as your approval)
-              </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={approveSecond}
-                disabled={setup.proposal == null || approved(setup.second.id)}
-              >
-                Approve as the second key
-              </button>
-            </div>
-          </div>
         )}
-        {err && <p className="flow-error">{err}</p>}
-        <FlowLog state={call.state} title="Propose and approve · pqcouncil" />
-      </NeedsKey>
+        <NeedsKey what="The walkthrough uses your key">
+          {!setup ? (
+            <div className="actions">
+              <button type="button" className="btn btn-primary" onClick={prepare} disabled={!!busy}>
+                Set up a 2-of-2 council (you and a second browser key){isPreview ? '' : ', in the simulator'}
+              </button>
+              {busy && <span className="small">{busy}</span>}
+            </div>
+          ) : (
+            <div className="council">
+              <p className="mono small">
+                council {setup.council} ·{' '}
+                {setup.proposal == null ? 'no proposal yet' : `proposal ${setup.proposal}`} · “{setup.text}”
+              </p>
+              <ul className="tally">
+                <li className={approved(ident!.id) ? 'ok' : ''}>
+                  you, <Id id={ident!.id} /> {approved(ident!.id) ? '· approved' : ''}
+                </li>
+                <li className={approved(setup.second.id) ? 'ok' : ''}>
+                  second key, <Id id={setup.second.id} /> {approved(setup.second.id) ? '· approved' : ''}
+                </li>
+              </ul>
+              <p className="tally-state">
+                {tally?.passedAt ? (
+                  <strong className="ok">Passed at height {tally.passedAt}.</strong>
+                ) : (
+                  `${tally?.approvals.length ?? 0} of 2, open`
+                )}
+              </p>
+              <div className="actions">
+                <button type="button" className="btn" onClick={propose} disabled={setup.proposal != null}>
+                  Propose as you (counts as your approval)
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={approveSecond}
+                  disabled={setup.proposal == null || approved(setup.second.id)}
+                >
+                  Approve as the second key
+                </button>
+              </div>
+            </div>
+          )}
+          {err && <p className="flow-error">{err}</p>}
+          <FlowLog state={call.state} title="Propose and approve · pqcouncil (simulated)" />
+        </NeedsKey>
+      </div>
       <Code label="r/pqcouncil">{`payload := "approve|" + strconv.Itoa(c) + "|" + strconv.Itoa(p) + "|" + pr.text
 _, key := pqid.Authorize(cross(cur), id, deadline, payload, sig)
 pr.approvals.Set(id, key)
@@ -374,17 +659,87 @@ if pr.approvals.Size() >= cl.threshold { pr.passedAt = runtime.ChainHeight() }`}
 
 // ---------------------------------------------------------------- Admin
 
+type ConfigView = { admin: string; pending: string; message: string; deployer: string; initialised: boolean };
+
+function LiveAdmin() {
+  const [v, setV] = useState<ConfigView | null>(null);
+  const [err, setErr] = useState('');
+  const load = useCallback(async () => {
+    try {
+      const r = config.realms.pqconfig;
+      const [admin, pending] = evalStrings(await client.eval(r, 'Admin()'));
+      const message = evalString(await client.eval(r, 'Message()'));
+      const deployer = /^\("?([^" ]+)"? /.exec(await client.eval(r, 'Deployer()'))?.[1] ?? '';
+      const page = await client.render(r, '');
+      const kv = keyValues(page);
+      // The page and the getters must agree; the getters are the source.
+      setV({ admin, pending, message, deployer, initialised: !!admin && (kv.admin ?? admin) === admin });
+      setErr('');
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  }, []);
+  useEffect(() => {
+    void Promise.resolve().then(load);
+  }, [load]);
+  return (
+    <div className="readout">
+      <p className="label">
+        {config.realms.pqconfig} <LiveTag>read-only, from the realm</LiveTag>{' '}
+        <button type="button" className="link" onClick={load}>
+          reload
+        </button>
+      </p>
+      {err && <p className="flow-error">{err}</p>}
+      {v && (
+        <dl className="specimen">
+          <div>
+            <dt>admin</dt>
+            <dd>{v.admin ? <Id id={v.admin} /> : 'none: Init not called yet'}</dd>
+          </div>
+          <div>
+            <dt>pending admin</dt>
+            <dd>{v.pending ? <Id id={v.pending} /> : 'none'}</dd>
+          </div>
+          <div>
+            <dt>message</dt>
+            <dd>“{v.message}”</dd>
+          </div>
+          <div>
+            <dt>deployer</dt>
+            <dd>
+              <Id id={v.deployer} /> <span className="small muted">(may call Init once; no power after)</span>
+            </dd>
+          </div>
+        </dl>
+      )}
+      <p className="small muted">
+        Only the admin identity's key can sign a change, and you do not hold it. <code>r/pqconfig</code> is
+        not on the relayer's allowlist either. The walkthrough below runs the admin calls in the page.
+      </p>
+    </div>
+  );
+}
+
 export function Admin() {
   const { ident, signer } = useIdentity();
-  const call = useSignedCall();
+  const call = useSignedCall(walkthrough);
   const [msg, setMsg] = useState('hello pq');
   const [state, setState] = useState<{ admin: string; message: string } | null>(null);
+  const [err, setErr] = useState('');
 
   async function set() {
     if (!ident || !signer) return;
-    mock().previewSetAdmin(ident.id);
-    await call.run(setMessageSpec(config.realms, ident.id, msg, await deadlineFromNow(client)), signer);
-    setState(mock().configState());
+    setErr('');
+    try {
+      if (!isPreview) await ensureInWalkthrough(ident, signer);
+    } catch (e) {
+      setErr((e as Error).message);
+      return;
+    }
+    walkthrough.previewSetAdmin(ident.id);
+    await call.run(setMessageSpec(config.realms, ident.id, msg, await deadlineFromNow(walkthrough)), signer);
+    setState(walkthrough.configState());
   }
 
   return (
@@ -396,16 +751,14 @@ export function Admin() {
       margin={
         <>
           <Note label="Measured">
-            <code>SetMessage</code> 55.0 M, <code>OfferAdmin</code> 55.5 M, <code>AcceptAdmin</code> 56.5 M
-            gas. After the handover, the old admin's valid signature failed in its block (docs/e2e-gnodev.md,
-            step 14).
+            <code>SetMessage</code> 56.8 M, <code>OfferAdmin</code> 56.7 M, <code>AcceptAdmin</code> 57.0 M
+            gas on gnodev. After the handover, the old admin's valid signature failed in its block
+            (docs/e2e-gnodev.md, step 14).
           </Note>
           <Note label="Deploy">
             <code>r/pqconfig</code>'s first admin is set once by <code>Init</code>, which only the deploying
-            account may call. Every admin payload names the role, <code>config</code>.
-            {isPreview
-              ? ' The preview sets it to your identity.'
-              : ' This plate is shown as code only on a chain.'}
+            account may call. Every admin payload names the role, <code>config</code>. The walkthrough makes
+            you the admin in the simulator; on a chain only <code>Init</code> or a signed handover can.
           </Note>
         </>
       }
@@ -414,33 +767,34 @@ export function Admin() {
         <code>p/pqadmin</code> is a package any realm can embed: the admin is an identity, each admin action
         is signed, and a handover needs an offer by the current admin and an acceptance signed by the new one.
       </p>
-      <NeedsKey>
-        {isPreview ? (
-          <>
-            <div className="form-grid">
-              <label className="field">
-                <span>Configuration message (one line, at most 140 bytes)</span>
-                <input value={msg} maxLength={140} onChange={(e) => setMsg(e.target.value)} />
-              </label>
-              <div className="actions">
-                <button type="button" className="btn btn-primary" onClick={set}>
-                  Sign and set
-                </button>
-              </div>
-              {state && (
-                <p className="mono small">
-                  admin {state.admin.slice(0, 14)}… · message “{state.message}”
-                </p>
-              )}
-            </div>
-            <FlowLog state={call.state} title="SetMessage · pqconfig.SetMessage via p/pqadmin" />
-          </>
-        ) : (
-          <p className="muted">
-            Not available against a chain in this round (not on the relayer's allowlist).
+      {!isPreview && <LiveAdmin />}
+      <div className={isPreview ? '' : 'walkthrough'}>
+        {!isPreview && (
+          <p className="label">
+            Walkthrough <PreviewTag>simulated in this page, not on the chain</PreviewTag>
           </p>
         )}
-      </NeedsKey>
+        <NeedsKey what="The walkthrough uses your key">
+          <div className="form-grid">
+            <label className="field">
+              <span>Configuration message (one line, at most 140 bytes)</span>
+              <input value={msg} maxLength={140} onChange={(e) => setMsg(e.target.value)} />
+            </label>
+            <div className="actions">
+              <button type="button" className="btn btn-primary" onClick={set}>
+                Sign and set{isPreview ? '' : ' (simulated)'}
+              </button>
+            </div>
+            {state && (
+              <p className="small">
+                admin <Id id={state.admin} /> · message “{state.message}”
+              </p>
+            )}
+          </div>
+          {err && <p className="flow-error">{err}</p>}
+          <FlowLog state={call.state} title="SetMessage · pqconfig.SetMessage via p/pqadmin (simulated)" />
+        </NeedsKey>
+      </div>
       <Code label="r/pqconfig · the closure is built per call, never stored">{`func auth(cur realm) pqadmin.AuthorizeFunc {
 	return func(id string, deadline int64, payload string, sig []byte) (uint64, string) {
 		return pqid.Authorize(cross(cur), id, deadline, payload, sig)

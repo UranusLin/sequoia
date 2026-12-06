@@ -1,5 +1,5 @@
-import { isPreview, client } from './chain';
-import { config } from './chain/config';
+import { isPreview } from './chain';
+import { LiveStatus } from './components/LiveStatus';
 import { IdentityProvider } from './state/identity';
 import { Hero } from './sections/Hero';
 import { HowItWorks } from './sections/HowItWorks';
@@ -32,19 +32,14 @@ export function App() {
           Sequoia
         </a>
         <p className="masthead-sub">post-quantum authorisation for Gno.land realms</p>
-        <p className={`netstate ${isPreview ? 'netstate-preview' : ''}`} role="status">
-          {isPreview ? (
-            <>
-              <strong>Offline preview.</strong> No chain is configured: signing and verification are real, the
-              realms are simulated in this page.
-            </>
-          ) : (
-            <>
-              Chain <span className="mono">{client.chainId}</span> at{' '}
-              <span className="mono">{config.rpcUrl}</span>
-            </>
-          )}
-        </p>
+        {isPreview ? (
+          <p className="netstate netstate-preview" role="status">
+            <strong>Offline preview.</strong> No chain is configured: signing and verification are real, the
+            realms are simulated in this page.
+          </p>
+        ) : (
+          <LiveStatus />
+        )}
         <nav aria-label="Plates">
           <ol>
             {nav.map(([n, id, name]) => (
