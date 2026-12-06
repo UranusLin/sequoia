@@ -241,5 +241,5 @@ The renamed run used a scratch copy after `tools/rename-ns.sh longername42`. It 
 chain, not just in `gno test`.
 
 At `6cceb5b` the Render pages were also loaded through gnoweb from a gnodev started for that purpose:
-`/r/slhgno/pqid`, `/r/slhgno/pqid:<address>`, `/r/slhgno/pqvault:<address>`, and the `/r/slhgno/pqid` link
-on the vault page. All of them served the expected page.
+`/r/slhgno/pqid`, `/r/slhgno/pqid:<address>` and `/r/slhgno/pqvault:<address>` served the expected pages,
+and the vault page contained the link `href="/r/slhgno/pqid"`.
