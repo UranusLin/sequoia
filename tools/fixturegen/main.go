@@ -312,6 +312,22 @@ func main() {
 	c.authorize("erin_set2", "k1", config, "erin", 2, dl, "admin|set-message|old admin")
 	c.authorize("k4_set1", "k4", config, "sa:k4", 1, dl, "admin|set-message|new admin")
 	write(filepath.Join(*root, "r/pqconfig/fixtures_test.gno"), "pqconfig", *chainID, keys, c.out)
+
+	// r/pqcouncil fixtures: council 0 = erin, frank, k4 (2 of 3); council 1
+	// = erin, k4 (1 of 2). Proposals 0, 1 in council 0; 2 in council 1 with
+	// the same text as 0.
+	councilPath := r("pqcouncil")
+	m := newGen()
+	text0 := "Adopt SLH-DSA | for the treasury *now*"
+	m.bind("erin_bind", "k1", "erin", dl)
+	m.bind("frank_bind", "k3", "frank", dl)
+	m.register("k4_register", "k4", dl)
+	m.authorize("erin_c0p0", "k1", councilPath, "erin", 0, dl, "approve|0|0|"+text0)
+	m.authorize("k4_c0p0", "k4", councilPath, "sa:k4", 0, dl, "approve|0|0|"+text0)
+	m.authorize("frank_c0p0", "k3", councilPath, "frank", 0, dl, "approve|0|0|"+text0)
+	m.authorize("erin_c0p1", "k1", councilPath, "erin", 1, dl, "approve|0|1|Second resolution")
+	m.authorize("erin_c1p2", "k1", councilPath, "erin", 2, dl, "approve|1|2|"+text0)
+	write(filepath.Join(*root, "r/pqcouncil/fixtures_test.gno"), "pqcouncil", *chainID, keys, m.out)
 }
 
 func write(path, pkg, chainID string, keys map[string]*key, fx map[string]fixture) {
