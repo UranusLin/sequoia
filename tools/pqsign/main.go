@@ -24,6 +24,7 @@
 //	pqsign sign     -key alice.key -msg <base64 message> [-remote host:port] \
 //	                [-expect-new-key <64 hex>] [-expect-revoke <ID>]
 //	pqsign pow      -url <relayer or funder> -action register|fund -subject <pk base64 or ID>
+//	pqsign verify   -param <set> -pk <base64> -msg <base64> -sig <base64>
 //
 // Before signing, every field of the message is printed in full, including
 // the parameter set, public key and key ID of a key being bound or rotated
@@ -107,6 +108,8 @@ func main() {
 		err = cmdSign(args)
 	case "pow":
 		err = cmdPow(args)
+	case "verify":
+		err = cmdVerify(args)
 	case "bind", "register", "rotate", "revoke", "withdraw", "call":
 		err = cmdAction(cmd, args)
 	default:
@@ -119,7 +122,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: pqsign keygen|pubkey|bind|register|rotate|revoke|withdraw|call|sign|pow [flags]  (pqsign <cmd> -h for flags)")
+	fmt.Fprintln(os.Stderr, "usage: pqsign keygen|pubkey|bind|register|rotate|revoke|withdraw|call|sign|pow|verify [flags]  (pqsign <cmd> -h for flags)")
 	os.Exit(2)
 }
 
@@ -1022,4 +1025,40 @@ func leadingZeroBits(h [32]byte) int {
 		break
 	}
 	return n
+}
+
+// cmdVerify checks an SLH-DSA signature (context pqid/v3) over a message,
+// for re-verifying a past authorisation: the message from a realm's
+// rebuild helper (pqboard.PostMessage, pqid.AuthorizedMessage), the key
+// from pqid.KeyAt, the signature from the transaction.
+func cmdVerify(args []string) error {
+	fs := flag.NewFlagSet("verify", flag.ExitOnError)
+	param := fs.String("param", "SLH-DSA-SHA2-128s", "parameter set")
+	pkB64 := fs.String("pk", "", "base64 public key")
+	msgB64 := fs.String("msg", "", "base64 message")
+	sigB64 := fs.String("sig", "", "base64 signature")
+	fs.Parse(args)
+	id, err := paramID(*param)
+	if err != nil {
+		return err
+	}
+	pk, err1 := b64.DecodeString(*pkB64)
+	msg, err2 := b64.DecodeString(*msgB64)
+	sig, err3 := b64.DecodeString(*sigB64)
+	if err := errors.Join(err1, err2, err3); err != nil {
+		return fmt.Errorf("verify: %v", err)
+	}
+	pub := slhdsa.PublicKey{ID: id}
+	if err := pub.UnmarshalBinary(pk); err != nil {
+		return fmt.Errorf("verify: public key: %v", err)
+	}
+	if m, err := parseMessage(msg); err == nil {
+		fmt.Fprint(os.Stderr, m.describe())
+	}
+	if !slhdsa.Verify(&pub, slhdsa.NewMessage(msg), sig, []byte(sigContext)) {
+		fmt.Println("INVALID")
+		return errors.New("the signature does not verify")
+	}
+	fmt.Println("VALID")
+	return nil
 }

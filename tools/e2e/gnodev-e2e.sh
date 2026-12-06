@@ -73,19 +73,26 @@ height() { curl -s "http://$RPC/status" | sed -n 's/.*"latest_block_height": *"\
 balance() { gnokey query "bank/balances/$1" -remote "$RPC" | sed -n 's/^data: //p'; }
 sid() { "$S/pqsign" pubkey -key "$1" | awk '{print $3}'; }
 
-step "1. keys: owner's k1; sam's s1, s2; tia's t1, t2 (all SLH-DSA-SHA2-128s)"
-for k in k1 s1 s2 t1 t2; do run "${PQSIGN[@]}" keygen -out "$S/$k.key"; done
+step "1. keys: owner's k1; sam's s1, s2, s3; tia's t1, t2 (all SLH-DSA-SHA2-128s)"
+for k in k1 s1 s2 s3 t1 t2; do run "${PQSIGN[@]}" keygen -out "$S/$k.key"; done
 SAM=$(sid "$S/s1.key")
 TIA=$(sid "$S/t1.key")
 echo "sam=$SAM tia=$TIA"
 
 step "2. bind k1 to the owner address (owner signs the tx; k1 signs the proof of possession)"
-echo "$PW" | run "${PQSIGN[@]}" bind -key "$S/k1.key" -addr "$OWNER" -from owner "${NET[@]}"
+echo "$PW" | run "${PQSIGN[@]}" bind -key "$S/k1.key" -addr "$OWNER" -from owner -yes "${NET[@]}"
 qeval "$PQID.Status(\"$OWNER\")"
 
+step "2b. pqsign prints the key being bound in full; the generic sign command refuses a register message unless -expect-new-key names its key's SHA-256"
+H=$(height)
+S1PK=$("$S/pqsign" pubkey -key "$S/s1.key" | awk '{print $2}')
+REGMSG=$(gnokey query vm/qeval -remote "$RPC" -data "$PQID.DigestRegister(\"SLH-DSA-SHA2-128s\", \"$S1PK\", $((H + 100)))" |
+	sed -n 's/^data: ("\(.*\)" string)/\1/p')
+run "${PQSIGN[@]}" sign -key "$S/s1.key" -msg "$REGMSG" -remote "$RPC"
+
 step "3. register sam and tia as standalone identities; the relayer submits and pays"
-echo "$PW" | run "${PQSIGN[@]}" register -key "$S/s1.key" -from relayer "${NET[@]}"
-echo "$PW" | run "${PQSIGN[@]}" register -key "$S/t1.key" -from relayer "${NET[@]}"
+echo "$PW" | run "${PQSIGN[@]}" register -key "$S/s1.key" -from relayer -yes "${NET[@]}"
+echo "$PW" | run "${PQSIGN[@]}" register -key "$S/t1.key" -from relayer -yes "${NET[@]}"
 qeval "$PQID.KindOf(\"$SAM\")"
 
 step "4. deposits: the owner to itself, the relayer to sam (anyone may fund any identity)"
@@ -116,7 +123,7 @@ POST_CMD=$("${PQSIGN[@]}" call -key "$S/k1.key" -id "$OWNER" -realm "$BOARD" -fu
 echo "(signed; command held back)"
 
 step "8. rotate sam s1 -> s2: s1 signs, s2 proves possession, relayer submits"
-echo "$PW" | run "${PQSIGN[@]}" rotate -key "$S/s1.key" -new "$S/s2.key" -id "$SAM" -from relayer "${NET[@]}"
+echo "$PW" | run "${PQSIGN[@]}" rotate -key "$S/s1.key" -new "$S/s2.key" -id "$SAM" -from relayer -yes "${NET[@]}"
 qeval "$PQID.NonceOf(\"$SAM\")"
 
 step "9. pqsign refuses to sign a withdrawal with the old key s1 (the message names s2's key); s2 works"
@@ -132,10 +139,15 @@ echo "$PW" | run "${PQSIGN[@]}" call -key "$S/s2.key" -id "$SAM" -realm "$NOTARY
 	-args '{id}' -args "$HASH" -args 'e2e run' -args '{deadline}' -from relayer "${NET[@]}"
 
 step "11. board: sam posts (key s2); relayer submits; a second post right away hits the cooldown"
-echo "$PW" | run "${PQSIGN[@]}" call -key "$S/s2.key" -id "$SAM" -realm "$BOARD" -func Post \
+SAM_POST_CMD=$("${PQSIGN[@]}" call -key "$S/s2.key" -id "$SAM" -realm "$BOARD" -func Post \
 	-digest 'DigestPost("{id}", "hello from a key with no account", {deadline})' \
 	-payload 'post|hello from a key with no account' \
-	-args '{id}' -args 'hello from a key with no account' -args '{deadline}' -from relayer "${NET[@]}"
+	-args '{id}' -args 'hello from a key with no account' -args '{deadline}' \
+	-from relayer -remote "$RPC" -chainid dev -home "$KH" -insecure-password-stdin 2>/dev/null)
+SAM_POST_SIG=$(printf '%s' "$SAM_POST_CMD" | grep -oE '[A-Za-z0-9+/]{2000,}={0,2}' | head -1)
+echo "$PW" | run eval "$SAM_POST_CMD"
+SAM_POST_N=$(($(gnokey query vm/qeval -remote "$RPC" -data "$BOARD.PostCount()" | sed -n 's/^data: (\([0-9]*\) int)/\1/p') - 1))
+echo "sam's post is post $SAM_POST_N; its signature is kept for step 16b"
 echo "$PW" | run "${PQSIGN[@]}" call -key "$S/s2.key" -id "$SAM" -realm "$BOARD" -func Post \
 	-digest 'DigestPost("{id}", "again", {deadline})' -payload 'post|again' \
 	-args '{id}' -args 'again' -args '{deadline}' -from relayer "${NET[@]}"
@@ -165,8 +177,8 @@ HELD_CMD=$("${PQSIGN[@]}" call -key "$S/t1.key" -id "$TIA" -realm "$BOARD" -func
 	-args '{id}' -args 'signed at epoch 0' -args '{deadline}' \
 	-from relayer -remote "$RPC" -chainid dev -home "$KH" -insecure-password-stdin -simulate skip 2>/dev/null)
 echo "(signed with t1 at epoch 0, board nonce 0; command held back)"
-echo "$PW" | run "${PQSIGN[@]}" rotate -key "$S/t1.key" -new "$S/t2.key" -id "$TIA" -from relayer "${NET[@]}"
-echo "$PW" | run "${PQSIGN[@]}" rotate -key "$S/t2.key" -new "$S/t1.key" -id "$TIA" -from relayer "${NET[@]}"
+echo "$PW" | run "${PQSIGN[@]}" rotate -key "$S/t1.key" -new "$S/t2.key" -id "$TIA" -from relayer -yes "${NET[@]}"
+echo "$PW" | run "${PQSIGN[@]}" rotate -key "$S/t2.key" -new "$S/t1.key" -id "$TIA" -from relayer -yes "${NET[@]}"
 qeval "$PQID.EpochOf(\"$TIA\")"
 qeval "$PQID.RealmNonceOf(\"$TIA\", \"$BOARD\")"
 echo "    t1 is tia's key again and the board nonce is still 0; the held post is refused in a block:"
@@ -221,13 +233,13 @@ echo "$PW" | run "${PQSIGN[@]}" call -key "$S/k1.key" -id "$OWNER" -realm "$CONF
 	-digest "DigestOfferAdmin(\"$TIA\", {deadline})" -payload "admin-offer|config|$TIA" \
 	-args "$TIA" -args '{deadline}' -from relayer "${NET[@]}"
 echo "$PW" | run "${PQSIGN[@]}" call -key "$S/k1.key" -id "$OWNER" -realm "$CONFIG" -func CancelOffer \
-	-digest 'DigestCancelOffer({deadline})' -payload "admin-cancel|config|$TIA" \
+	-digest 'DigestCancelOffer({deadline})' -payload "admin-cancel|config|$TIA|1" \
 	-args '{deadline}' -from relayer "${NET[@]}"
 echo "$PW" | run "${PQSIGN[@]}" call -key "$S/k1.key" -id "$OWNER" -realm "$CONFIG" -func OfferAdmin \
 	-digest "DigestOfferAdmin(\"$SAM\", {deadline})" -payload "admin-offer|config|$SAM" \
 	-args "$SAM" -args '{deadline}' -from relayer "${NET[@]}"
 echo "$PW" | run "${PQSIGN[@]}" call -key "$S/s2.key" -id "$SAM" -realm "$CONFIG" -func AcceptAdmin \
-	-digest 'DigestAcceptAdmin({deadline})' -payload "admin-accept|config|$OWNER" \
+	-digest 'DigestAcceptAdmin({deadline})' -payload "admin-accept|config|$OWNER|2" \
 	-args '{deadline}' -from relayer "${NET[@]}"
 qeval "$CONFIG.Admin()"
 echo "    the old admin's key is refused now: it signs a valid pqid message for pqconfig as the owner"
@@ -240,6 +252,24 @@ OLD=$("$S/pqsign" sign -key "$S/k1.key" -msg "$MSG" -remote "$RPC" 2>/dev/null)
 echo "$PW" | run gnokey maketx call -pkgpath "$CONFIG" -func SetMessage -args 'old admin' -args $((H + 100)) -args "$OLD" \
 	-gas-fee 1000000ugnot -gas-wanted 300000000 -simulate skip "${NET[@]}" relayer
 qeval "$CONFIG.Message()"
+
+step "14b. an offer is bound to the key that made it: sam (admin now, key s2) offers the role to tia; tia signs her acceptance and holds it; sam rotates s2 -> s3; the acceptance is refused in a block"
+echo "$PW" | run "${PQSIGN[@]}" call -key "$S/s2.key" -id "$SAM" -realm "$CONFIG" -func OfferAdmin \
+	-digest "DigestOfferAdmin(\"$TIA\", {deadline})" -payload "admin-offer|config|$TIA" \
+	-args "$TIA" -args '{deadline}' -from relayer "${NET[@]}"
+qeval "$CONFIG.PendingOffer()"
+ACCEPT_CMD=$("${PQSIGN[@]}" call -key "$S/t1.key" -id "$TIA" -realm "$CONFIG" -func AcceptAdmin \
+	-digest 'DigestAcceptAdmin({deadline})' -payload "admin-accept|config|$SAM|3" \
+	-args '{deadline}' -from relayer -remote "$RPC" -chainid dev -home "$KH" -insecure-password-stdin -simulate skip 2>/dev/null)
+echo "(tia's acceptance of offer 3 signed; command held back)"
+echo "$PW" | run "${PQSIGN[@]}" rotate -key "$S/s2.key" -new "$S/s3.key" -id "$SAM" -from relayer -yes "${NET[@]}"
+qeval "$CONFIG.PendingOffer()"
+echo "    pqsign cannot even fetch an acceptance now (DigestAcceptAdmin refuses):"
+echo "$PW" | run "${PQSIGN[@]}" call -key "$S/t1.key" -id "$TIA" -realm "$CONFIG" -func AcceptAdmin \
+	-digest 'DigestAcceptAdmin({deadline})' -payload "admin-accept|config|$SAM|3" -args '{deadline}' -from relayer "${NET[@]}"
+echo "    the held acceptance, validly signed by tia, sent without simulation:"
+echo "$PW" | run eval "$ACCEPT_CMD"
+qeval "$CONFIG.Admin()"
 
 step "15. tia's attestation from step 13a, now past its deadline, is refused in a block"
 echo "height now $(height)"
@@ -257,6 +287,16 @@ func main(cur realm) {
 }
 RUN
 echo "$PW" | run gnokey maketx run -gas-fee 1000000ugnot -gas-wanted 100000000 -simulate skip "${NET[@]}" relayer "$S/run.gno"
+
+step "16b. re-verify sam's post (step 11, key s2, epoch 1) after sam rotated to s3: pqboard rebuilds the signed bytes from stored fields, pqid.KeyAt gives the epoch-1 key"
+qeval "$PQID.EpochOf(\"$SAM\")"
+qeval "$PQID.KeyAt(\"$SAM\", 1)"
+POSTMSG=$(gnokey query vm/qeval -remote "$RPC" -data "$BOARD.PostMessage($SAM_POST_N)" | sed -n 's/^data: ("\(.*\)" string)/\1/p')
+S2PK=$(gnokey query vm/qeval -remote "$RPC" -data "$PQID.KeyAt(\"$SAM\", 1)" | sed -n 's/^("\([A-Za-z0-9+/=]*\)" string)$/\1/p' | head -1)
+run "${PQSIGN[@]}" verify -pk "$S2PK" -msg "$POSTMSG" -sig "$SAM_POST_SIG"
+echo "    and not with sam's current key s3:"
+S3PK=$("$S/pqsign" pubkey -key "$S/s3.key" | awk '{print $2}')
+run "${PQSIGN[@]}" verify -pk "$S3PK" -msg "$POSTMSG" -sig "$SAM_POST_SIG"
 
 step "16. Render pages"
 run gnokey query vm/qrender -remote "$RPC" -data "$PQID:$SAM"
