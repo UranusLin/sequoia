@@ -240,7 +240,7 @@ admin handover. Its owner never sends a transaction. On chain:
 - the account key alone cannot withdraw;
 - the old key is refused after rotation;
 - a post signed before a vault withdrawal still goes through (per-realm nonces);
-- the board cooldown and an expired deadline are refused;
+- the board cooldown is enforced, and an expired deadline and an ephemeral `/e/` caller of `Authorize` are refused in blocks;
 - the council reaches 2 of 3;
 - the old admin is refused after the handover.
 
@@ -248,9 +248,9 @@ What the tests do not cover:
 - `gno test` shares realm state between tests and cannot show a real state revert. "State unchanged after
   a failure" holds because every check, including verification, runs before any write. The on-chain revert
   is shown only by the gnodev run.
-- Malformed base64 in a transaction argument (decoded by the VM keeper), ephemeral `/e/` callers of
-  `Authorize` (`testing.NewCodeRealm` refuses `/e/` paths), and the session-key refusal in `Bind` are not
-  exercised.
+- Ephemeral `/e/` callers of `Authorize` are refused only in the gnodev run: `testing.NewCodeRealm` refuses
+  `/e/` paths, so `tools/mutants.sh` has no mutant for that clause. Malformed base64 in a transaction
+  argument (decoded by the VM keeper) and the session-key refusal in `Bind` are not exercised this round.
 
 ## Measured numbers
 
@@ -262,23 +262,25 @@ about **38.9 M** gas (33-byte message) to 41.2 M (1,000 bytes, 255-byte context)
 
 | transaction | gas used |
 |---|---|
-| `pqid.Bind` | 49,628,703 |
-| `pqid.Register` (submitted by a relayer) | 49,256,985 / 50,531,603 |
-| `pqid.Rotate` (two verifications) | 93,782,847 |
-| `pqvault.Deposit` | 6,656,853 / 6,675,782 |
-| `pqvault.Withdraw` | 56,334,578 / 54,643,856 / 56,590,908 |
-| `pqnotary.Attest` | 55,785,469 |
-| `pqboard.Post` | 53,905,300 / 55,467,206 |
-| `pqcouncil.Approve` | 55,338,865 / 55,946,826 |
-| `pqconfig.SetMessage` / `OfferAdmin` / `AcceptAdmin` | 54,214,886 / 56,659,161 / 55,677,083 |
-| failed withdrawal, bad signature, in a block | 49,869,280 / 48,567,156 |
-| refused board post (cooldown, before verification) | 2,962,859 |
+| `pqid.Bind` | 48,843,149 |
+| `pqid.Register` (submitted by a relayer) | 48,860,581 / 50,714,922 |
+| `pqid.Rotate` (two verifications) | 91,926,538 |
+| `pqvault.Deposit` | 6,509,302 / 6,823,336 |
+| `pqvault.Withdraw` | 56,519,745 / 56,189,717 / 56,091,693 |
+| `pqnotary.Attest` | 56,794,426 |
+| `pqboard.Post` | 54,203,429 / 54,467,959 |
+| `pqcouncil.Approve` | 54,950,918 / 58,532,237 |
+| `pqconfig.SetMessage` / `OfferAdmin` / `AcceptAdmin` | 55,043,215 / 55,519,184 / 56,535,774 |
+| failed withdrawal, bad signature, in a block | 49,628,800 / 51,724,457 |
+| refused board post (cooldown, before verification; simulation) | 2,962,859 |
+| expired attestation, in a block | 5,516,885 |
+| `Authorize` from `maketx run` (ephemeral), in a block | 4,831,654 |
 
 Gas moves by a few million between keys and signatures, because WOTS+ chain lengths depend on the signed
 values. Signatures are `[]byte` arguments, which the keeper base64-decodes natively; decoding 7,856 bytes in
 Gno would cost about 52 M gas, more than the verification itself.
 
-**Deploy** (`tools/e2e/deploy-cost.sh`, `addpkg` on a plain `gnoland` v1.8.1 node, fresh lazy genesis):
+**Deploy** (`tools/e2e/deploy-cost.sh`, `addpkg` on a plain `gnoland` node built from the v1.8.1 tag, fresh lazy genesis per column):
 
 | package | gas, with test files | gas, without | storage delta |
 |---|---|---|---|

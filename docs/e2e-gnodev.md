@@ -1,7 +1,7 @@
 # End-to-end run on a local gnodev chain
 
 This is a record of one run of `tools/e2e/gnodev-e2e.sh` on 2026-12-07 (Gno v1.8.1, macOS arm64), with
-the code at commit `f9c8984`. Every number below comes from that run's log. Keys and signatures are random on
+the code at commit `7bde9ec`. Every number below comes from that run's log. Keys and signatures are random on
 every run, so gas moves by a few million between runs. The round-one record (pqid v1, address-only
 identities) is in the git history of this file.
 
@@ -17,8 +17,8 @@ tools/e2e/gnodev-e2e.sh 2>&1 | tee .scratch/e2e.log
 
 - gnokey accounts: `owner` and `relayer` (premined by gnodev), `recipient` (separate keybase, starts empty).
 - Standalone identities **sam** and **tia**: SLH-DSA key files only. They have no account and never send a
-  transaction. In this run sam = `pq1da02a513928b033cd38cc2b6e7be0b020640c1d7`, tia =
-  `pq1b0977ffe8effabdbc76cf93400256662a53c9be6`, owner = `g1n2fl92fh4mt7y5zf5xww3604q37x88esscxyth`.
+  transaction. In this run sam = `pq18ceb9f8d6688ebf86fa3a19abe49b4773568aee9`, tia =
+  `pq1b2075c59adc6bd6a855326c2c1b066eeaf92add9`, owner = `g1hldr57va5gc8qdzq57y4tttja9haj4tdskc4vt`.
 - `r/pqconfig`'s first admin is a source constant. The script copies the realm, sets the constant to the
   owner's address (what a deployer does with their own ID), and loads the copy. It checks that gnodev
   loaded that copy: gnodev resolves module paths across the whole workspace, and an earlier attempt picked
@@ -38,35 +38,37 @@ chain, registry, action, caller realm, identity, deadline and exact payload, the
 
 | # | transaction (submitted by) | result | GAS USED | storage delta |
 |---|---|---|---|---|
-| 2 | `pqsign bind -key k1 -addr <owner> -from owner` | OK, `Status(owner)` = active | 49,628,703 | 4,386 B |
-| 3 | `pqsign register -key s1 -from relayer` (sam) | OK, `KindOf(sam)` = standalone | 49,256,985 | 5,078 B |
-| 3 | `pqsign register -key t1 -from relayer` (tia) | OK | 50,531,603 | 5,073 B |
-| 4 | `pqvault.Deposit(owner)` with `-send 5000000ugnot` (owner) | OK | 6,656,853 | 2,174 B |
-| 4 | `pqvault.Deposit(sam)` with `-send 3000000ugnot` (relayer) | OK, `BalanceOf(sam)` = 3000000 | 6,675,782 | 2,849 B |
-| 5 | `pqvault.Withdraw(owner, owner, 1000000, …, <7,856 zero bytes>)` (owner, `-simulate skip`) | **fails in block 13**: `pqid: invalid signature for gno.land/r/slhgno/pqvault`; balance still 5000000 | 49,869,280 | - |
-| 6 | `pqsign withdraw -key s1 -id <sam> -to <recipient> -amount 1000000 -from relayer` | OK, recipient `""` → `1000000ugnot` | 56,334,578 | 2,669 B |
+| 2 | `pqsign bind -key k1 -addr <owner> -from owner` | OK, `Status(owner)` = active | 48,843,149 | 4,386 B |
+| 3 | `pqsign register -key s1 -from relayer` (sam) | OK, `KindOf(sam)` = standalone | 48,860,581 | 5,078 B |
+| 3 | `pqsign register -key t1 -from relayer` (tia) | OK | 50,714,922 | 5,073 B |
+| 4 | `pqvault.Deposit(owner)` with `-send 5000000ugnot` (owner) | OK | 6,509,302 | 2,174 B |
+| 4 | `pqvault.Deposit(sam)` with `-send 3000000ugnot` (relayer) | OK, `BalanceOf(sam)` = 3000000 | 6,823,336 | 2,849 B |
+| 5 | `pqvault.Withdraw(owner, owner, 1000000, …, <7,856 zero bytes>)` (owner, `-simulate skip`) | **fails in block 13**: `pqid: invalid signature for gno.land/r/slhgno/pqvault`; balance still 5000000 | 49,628,800 | - |
+| 6 | `pqsign withdraw -key s1 -id <sam> -to <recipient> -amount 1000000 -from relayer` | OK, recipient `""` → `1000000ugnot` | 56,519,745 | 2,669 B |
 | 7 | owner pre-signs a board post (board nonce 0) and holds the command back | - | - | - |
-| 8 | `pqsign rotate -key s1 -new s2 -id <sam> -from relayer` (two signatures in one call) | OK, `NonceOf(sam)` = 1 | **93,782,847** | 743 B |
-| 9 | `pqsign withdraw -key s1 …` with the replaced key (`-simulate skip`) | **fails in block 19**: `invalid signature` | 48,567,156 | - |
-| 9 | `pqsign withdraw -key s2 … -amount 500000` | OK, recipient `1500000ugnot` | 54,643,856 | 1,598 B |
-| 10 | `pqsign call -realm pqnotary -func Attest` (sam, key s2) | OK | 55,785,469 | 10,945 B |
-| 11 | `pqsign call -realm pqboard -func Post` (sam) | OK | 53,905,300 | 5,861 B |
+| 8 | `pqsign rotate -key s1 -new s2 -id <sam> -from relayer` (two signatures in one call) | OK, `NonceOf(sam)` = 1 | **91,926,538** | 743 B |
+| 9 | `pqsign withdraw -key s1 …` with the replaced key (`-simulate skip`) | **fails in block 19**: `invalid signature` | 51,724,457 | - |
+| 9 | `pqsign withdraw -key s2 … -amount 500000` | OK, recipient `1500000ugnot` | 56,189,717 | 1,598 B |
+| 10 | `pqsign call -realm pqnotary -func Attest` (sam, key s2) | OK | 56,794,426 | 10,945 B |
+| 11 | `pqsign call -realm pqboard -func Post` (sam) | OK | 54,203,429 | 5,861 B |
 | 11 | second post by sam right away | refused in simulation: `pqboard: cooldown; … may post again at height 35` | 2,962,859 | - |
-| 12 | `pqsign withdraw -key k1 -id <owner> -amount 250000` | OK; owner's vault nonce 1, board nonce still 0 | 56,590,908 | 2,643 B |
-| 12 | the post held back since step 7 | **OK**; board nonce 0 → 1 | 55,467,206 | 7,812 B |
-| 13 | `pqcouncil.NewCouncil("<owner>,<sam>,<tia>", 2)` (relayer) | OK, council 0 | 7,247,957 | 2,438 B |
+| 12 | `pqsign withdraw -key k1 -id <owner> -amount 250000` | OK; owner's vault nonce 1, board nonce still 0 | 56,091,693 | 2,643 B |
+| 12 | the post held back since step 7 | **OK**; board nonce 0 → 1 | 54,467,959 | 7,812 B |
+| 13 | `pqcouncil.NewCouncil("<owner>,<sam>,<tia>", 2)` (relayer) | OK, council 0 | 7,249,911 | 2,438 B |
 | 13 | `pqcouncil.Propose(0, "Adopt the e2e resolution")` (relayer) | OK, proposal 0 | 4,614,644 | 2,772 B |
-| 13 | `Approve` by tia (relayer) | OK, page shows `1 of 2, open` | 55,338,865 | 2,955 B |
-| 13 | `Approve` by sam (relayer) | OK, page shows `2 of 2, passed at height 37` | 55,946,826 | 4,873 B |
+| 13 | `Approve` by tia (relayer) | OK, page shows `1 of 2, open` | 54,950,918 | 2,955 B |
+| 13 | `Approve` by sam (relayer) | OK, page shows `2 of 2, passed at height 37` | 58,532,237 | 4,873 B |
 | 13 | `Approve` by owner | refused in simulation: `pqcouncil: proposal already passed` | 3,913,598 | - |
-| 14 | `pqconfig.SetMessage("hello pq")` signed by the owner's k1 | OK | 54,214,886 | 2,825 B |
-| 14 | `pqconfig.OfferAdmin(<sam>)` signed by k1 | OK | 56,659,161 | 843 B |
-| 14 | `pqconfig.AcceptAdmin` signed by sam's s2 | OK, `Admin()` = sam | 55,677,083 | 2,753 B |
-| 14 | `SetMessage("old admin")` with a valid pqid signature by the old admin (`-simulate skip`) | **fails in block 45**: `pqid: invalid signature for gno.land/r/slhgno/pqconfig`; `Message()` still `"hello pq"` | 50,181,652 | - |
-| 15 | `pqsign withdraw … -deadline <height − 1>` | refused in simulation: `pqid: signature expired (deadline 44, height 46)` | - | - |
+| 14 | `pqconfig.SetMessage("hello pq")` signed by the owner's k1 | OK | 55,043,215 | 2,825 B |
+| 14 | `pqconfig.OfferAdmin(<sam>)` signed by k1 | OK | 55,519,184 | 843 B |
+| 14 | `pqconfig.AcceptAdmin` signed by sam's s2 | OK, `Admin()` = sam | 56,535,774 | 2,753 B |
+| 14 | `SetMessage("old admin")` with a valid pqid signature by the old admin (`-simulate skip`) | **fails in block 45**: `pqid: invalid signature for gno.land/r/slhgno/pqconfig`; `Message()` still `"hello pq"` | 50,763,773 | - |
+| 13a | tia signs a notary attestation with `-deadline <height + 2>` (height 29, deadline 31); command held back | - | - | - |
+| 15 | that attestation, submitted at height 47 (`-simulate skip`; tia's notary nonce is still 0) | **fails in block 47**: `pqid: signature expired (deadline 31, height 47)` | 5,516,885 | - |
+| 15b | `gnokey maketx run` of a script calling `pqid.Authorize` from an ephemeral `/e/` realm (`-simulate skip`) | **fails in block 49**: `pqid: Authorize must be called by a realm` | 4,831,654 | - |
 
-Step 8 is the two-signature rotate: two SLH-DSA verifications in one transaction, about 94 M gas. The other
-successful signed calls each do one verification, at 49 M to 57 M.
+Step 8 is the two-signature rotate: two SLH-DSA verifications in one transaction, about 92 M gas. The other
+successful signed calls each do one verification, at 49 M to 59 M.
 
 Step 12 shows per-realm nonces on chain. The owner signed a board post at board nonce 0, then used the
 vault, which moved only the vault nonce. The held-back post still went through.
@@ -76,6 +78,9 @@ package via the closure, are accepted as signed for `gno.land/r/slhgno/pqconfig`
 correctly formed signature by the old admin is refused in a block. For the old admin's signature, the
 script queries `pqid.DigestAuthorize` and uses `pqsign sign`, because `pqsign call` refuses to sign:
 `DigestSetMessage` now names sam.
+
+Steps 15 and 15b show that the deadline check and the ephemeral-caller check run in a block, not only in
+`gno test` (where `/e/` callers cannot be emulated). The ephemeral refusal comes before any signature work.
 
 Step 16 loads the Render pages. sam's pqid page shows kind standalone, one rotation, six authorizations, and
 next nonces per realm: pqboard 1, pqconfig 1, pqcouncil 1, pqnotary 1, pqvault 2. The vault page shows sam's
@@ -90,10 +95,11 @@ the relayer.
 gnodev cannot measure deploys. It loads workspace packages at genesis (no gas is reported). In round one,
 an `addpkg` of a new path made it reload the node and replay, which broke the run. So
 `tools/e2e/deploy-cost.sh` deploys every package with `gnokey maketx addpkg` to a plain `gnoland` node
-instead. That binary was built from `~/.gno/src` (v1.8.1) and started with
+instead. That binary was built from `~/.gno/src` at tag v1.8.1 (commit `296f29a`) and started with
 `gnoland start -lazy -skip-failing-genesis-txs`. Without the last flag, the lazy genesis stops on one of
 its own example transactions (`PubKey does not match Signer address g1manfred…`). The key is the lazy
-genesis's premined `test1`, imported into a scratch keybase. Two fresh nodes were used, one per mode:
+genesis's premined `test1`, imported into a scratch keybase. Two fresh nodes were used, one per mode. The packages were at commit `f9c8984`; since then only a
+Render string in `r/pqconfig` and a doc comment in `p/pqadmin` changed.
 
 | package | with test files (as `addpkg -pkgdir` uploads the directory) | without `*_test.gno` | storage delta (both) | storage fee |
 |---|---|---|---|---|
