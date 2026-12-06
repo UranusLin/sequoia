@@ -135,7 +135,7 @@ gno test ./...                      # all nine Gno packages
 (cd relayer && go test -race ./...)
 gno fmt -diff ./p/... ./r/... ./conformance/...
 gno lint ./p/... ./r/... ./conformance/...
-tools/mutants.sh                    # 49 deliberate breaks, each must fail a test (needs the files committed)
+tools/mutants.sh                    # 51 deliberate breaks, each must fail a test (needs the files committed)
 tools/e2e/gnodev-e2e.sh 2>&1 | tee .scratch/e2e.log            # local chain, see docs/e2e-gnodev.md
 tools/e2e/relayer-e2e.sh 2>&1 | tee .scratch/relayer-e2e.log   # the relayer, see docs/relayer.md
 ```
@@ -177,7 +177,7 @@ the ID must already be active in pqid. Package directories as `addpkg` uploads t
 signatures are real: `tools/fixturegen` makes them with CIRCL from deterministic keys, and regenerating
 them gives identical files. Each fixture records the message it signed, and the tests check that the
 realm's Digest helper returns exactly those bytes. `tools/mutants.sh` disables or weakens each security
-check below, one at a time. All 49 mutants make a test fail.
+check below, one at a time. All 51 mutants make a test fail.
 
 **`p/slhdsa`** (15 tests):
 - One valid NIST ACVP case per parameter set, plus the same case with the last bit flipped.
