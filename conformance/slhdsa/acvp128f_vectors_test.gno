@@ -4,7 +4,7 @@
 // Source: github.com/usnistgov/ACVP-Server gen-val/json-files/SLH-DSA-sigVer-FIPS205 @ c719d09ba78c58c8a2083f0967c23fafb2e088bc.
 // Pre-hash groups are omitted. Verdicts come from expectedResults.json.
 
-package slhdsa
+package conformance
 
 var acvpSHA2128f = []acvpCase{
 	{

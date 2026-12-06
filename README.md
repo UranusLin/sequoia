@@ -103,10 +103,10 @@ mkdir -p acvp-data && cd acvp-data
 base=https://raw.githubusercontent.com/usnistgov/ACVP-Server/c719d09ba78c58c8a2083f0967c23fafb2e088bc/gen-val/json-files/SLH-DSA-sigVer-FIPS205
 for f in prompt.json expectedResults.json internalProjection.json; do curl -sSfLO "$base/$f"; done
 cd ../tools/acvpconv
-go run . -in ../../acvp-data -out ../../p/slhdsa/acvp_vectors_test.gno \
+go run . -in ../../acvp-data -pkg conformance -out ../../conformance/slhdsa/acvp_vectors_test.gno \
   -commit c719d09ba78c58c8a2083f0967c23fafb2e088bc
-go run . -in ../../acvp-data -param SLH-DSA-SHA2-128f -var acvpSHA2128f \
-  -out ../../p/slhdsa/acvp128f_vectors_test.gno -commit c719d09ba78c58c8a2083f0967c23fafb2e088bc
+go run . -in ../../acvp-data -pkg conformance -param SLH-DSA-SHA2-128f -var acvpSHA2128f \
+  -out ../../conformance/slhdsa/acvp128f_vectors_test.gno -commit c719d09ba78c58c8a2083f0967c23fafb2e088bc
 ```
 
 The verdicts come from `expectedResults.json`. `internalProjection.json` is

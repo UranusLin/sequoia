@@ -5,7 +5,9 @@ import (
 	"testing"
 )
 
-// acvpCase is one NIST ACVP SLH-DSA sigVer test case.
+// acvpCase is one NIST ACVP SLH-DSA sigVer test case. The full ACVP sets
+// are run by conformance/slhdsa; this package keeps one valid case per
+// parameter set so that a deployed copy still carries a NIST check.
 type acvpCase struct {
 	tgID, tcID int
 	external   bool // external "pure" interface (Verify) vs internal (VerifyInternal)
@@ -26,59 +28,21 @@ func mustHex(t *testing.T, s string) []byte {
 	return b
 }
 
-// checkCounts guards against the generator silently dropping cases: each
-// ACVP parameter set has a pure external group and an internal group of 14
-// cases each, of which 2 per group are valid signatures.
-func checkCounts(t *testing.T, cases []acvpCase) {
-	t.Helper()
-	var ext, internal, valid, invalid int
-	for _, c := range cases {
-		if c.external {
-			ext++
-		} else {
-			internal++
+func TestACVPSample(t *testing.T) {
+	check := func(c acvpCase, verify func(pk, msg, sig, ctx []byte) bool) {
+		if !c.external || !c.want {
+			t.Fatalf("tcId %d: sample must be a valid external case", c.tcID)
 		}
-		if c.want {
-			valid++
-		} else {
-			invalid++
+		pk, msg, sig, ctx := mustHex(t, c.pk), mustHex(t, c.msg), mustHex(t, c.sig), mustHex(t, c.ctx)
+		if !verify(pk, msg, sig, ctx) {
+			t.Errorf("tgId %d tcId %d: valid signature rejected", c.tgID, c.tcID)
+		}
+		bad := clone(sig)
+		bad[len(bad)-1] ^= 0x01
+		if verify(pk, msg, bad, ctx) {
+			t.Errorf("tgId %d tcId %d: signature with flipped last bit accepted", c.tgID, c.tcID)
 		}
 	}
-	if ext != 14 || internal != 14 || valid != 4 || invalid != 24 {
-		t.Fatalf("unexpected ACVP case counts: external=%d internal=%d valid=%d invalid=%d", ext, internal, valid, invalid)
-	}
-}
-
-// runACVP checks every case against the expected verdict.
-func runACVP(t *testing.T, name string, cases []acvpCase,
-	verifyExt func(pk, msg, sig, ctx []byte) bool,
-	verifyInt func(pk, msg, sig []byte) bool,
-) {
-	checkCounts(t, cases)
-	passed := 0
-	for _, c := range cases {
-		pk := mustHex(t, c.pk)
-		msg := mustHex(t, c.msg)
-		sig := mustHex(t, c.sig)
-		var got bool
-		if c.external {
-			got = verifyExt(pk, msg, sig, mustHex(t, c.ctx))
-		} else {
-			got = verifyInt(pk, msg, sig)
-		}
-		if got != c.want {
-			t.Errorf("tgId %d tcId %d (%s): got %v, want %v", c.tgID, c.tcID, c.reason, got, c.want)
-			continue
-		}
-		passed++
-	}
-	t.Logf("ACVP %s: %d/%d cases matched the expected verdict", name, passed, len(cases))
-}
-
-func TestACVPSHA2128s(t *testing.T) {
-	runACVP(t, "SLH-DSA-SHA2-128s", acvpSHA2128s, Verify, VerifyInternal)
-}
-
-func TestACVPSHA2128f(t *testing.T) {
-	runACVP(t, "SLH-DSA-SHA2-128f", acvpSHA2128f, Verify128f, VerifyInternal128f)
+	check(acvpSampleSHA2128s[0], Verify)
+	check(acvpSampleSHA2128f[0], Verify128f)
 }
