@@ -9,6 +9,7 @@ import { MockChain, parseCall } from './mock';
 import { evalInt, evalString } from './types';
 import {
   approveSpec,
+  proposeSpec,
   attestSpec,
   deadlineFromNow,
   postSpec,
@@ -137,14 +138,24 @@ describe('flows against MockChain', () => {
     expect(chain.attestationsOf(hash)).toHaveLength(1);
 
     const c = await chain.relay(R.pqcouncil, 'NewCouncil', [`${idA},${idB}`, '2']);
-    const p = await chain.relay(R.pqcouncil, 'Propose', [String(c.returned), 'Adopt the resolution']);
-    await signedCall(
-      chain,
-      R,
-      approveSpec(R, c.returned!, p.returned!, 'Adopt the resolution', idA, await deadlineFromNow(chain)),
-      a,
-    );
+    const p = (
+      await signedCall(
+        chain,
+        R,
+        proposeSpec(R, c.returned!, idA, 'Adopt the resolution', await deadlineFromNow(chain)),
+        a,
+      )
+    ).relay;
+    expect(chain.proposal(c.returned!, p.returned!).approvals).toEqual([idA]); // proposing approves
     expect(chain.proposal(c.returned!, p.returned!).passedAt).toBe(0);
+    await expect(
+      signedCall(
+        chain,
+        R,
+        approveSpec(R, c.returned!, p.returned!, 'Adopt the resolution', idA, await deadlineFromNow(chain)),
+        a,
+      ),
+    ).rejects.toThrow(/already approved/);
     await signedCall(
       chain,
       R,

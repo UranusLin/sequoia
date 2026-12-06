@@ -81,14 +81,13 @@ export function FlowLog({ state, title }: { state: CallState; title: string }) {
             <dt>gas</dt>
             <dd className="mono">
               {r.gasUsed != null ? fmtGas(r.gasUsed) : '–'}
-              {r.preview && <span className="tag">recorded, not measured</span>}
+              {r.preview && r.gasUsed != null && <span className="tag">recorded, not measured</span>}
             </dd>
           </div>
           {r.preview && (
             <p className="receipt-note">
-              Offline preview. The hash is a local digest, not a transaction; the gas figure is the one{' '}
-              {r.gasNote?.includes('e2e') ? 'docs/e2e-gnodev.md records for this call' : 'recorded'}. The
-              signature was really made and really checked.
+              Offline preview. The hash is a local digest, not a transaction. Gas: {r.gasNote}. The signature
+              was really made and really checked.
             </p>
           )}
         </dl>

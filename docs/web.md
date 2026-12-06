@@ -116,12 +116,14 @@ with `tools/fixturegen`.
 - **`RpcChain` has not been run against a node.** This round did not start gnodev or gnoland (another agent
   was using the ports). It is tested against stubbed JSON-RPC and relayer responses that follow
   `relayer/server.go` and `relayer/queue.go` (`{txHash, height, gasUsed, broadcast, error, ugnotSpent}`;
-  HTTP 422 with `error` for a call the realm refused), as documented in `docs/relayer.md`. The qeval data format (`<realm>.<expr>`) and the
-  result format (`("…" string)`) follow `tools/pqsign`.
+  HTTP 422 with `error` for a call the realm refused), as documented in `docs/relayer.md`. The qeval data
+  format (`<realm>.<expr>`) and the result format (`("…" string)`) follow `tools/pqsign`.
 - **The relayer's default allowlist** has `pqid.Register/Rotate/Revoke`, `pqboard.Post`,
-  `pqnotary.Attest`, `pqvault.Withdraw` and `pqcouncil.Approve`. So against a chain, the Council plate
-  cannot create a council or a proposal (it says so and shows no live form this round) and the Admin plate
-  is code only (`pqconfig` calls are not allowlisted; its admin is a deploy constant).
+  `pqnotary.Attest`, `pqvault.Withdraw` and `pqcouncil.Propose/Approve`. Against a chain, the Council plate
+  cannot create a council (`NewCouncil` is an account call), and its live propose and approve forms are not
+  built this round. `Propose` is signed since commit `4452f1c` and counts as the proposer's approval; the
+  preview follows that. The Admin plate is code only on a chain (`pqconfig` calls are not allowlisted, and
+  its admin is a deploy constant).
 - **Not built yet:** rotate and revoke in the UI; reading vault, notary and council state from Render pages
   on a chain (the preview reads them from MockChain); `txStatus` polling in the UI; 128f keys.
 - **Relayer responses** follow `docs/relayer.md` and are read in one file, `src/chain/relayer.ts`. A 422

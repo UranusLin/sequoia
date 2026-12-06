@@ -23,7 +23,6 @@ export const RECORDED_GAS: Record<string, number> = {
   OfferAdmin: 55_519_184,
   AcceptAdmin: 56_535_774,
   NewCouncil: 7_249_911,
-  Propose: 4_614_644,
 };
 
 type Identity = {
@@ -256,6 +255,14 @@ export class MockChain implements ChainClient {
             attestPayload(str(args[1]), str(args[2])),
           ),
         );
+      case `${r.pqcouncil}.DigestPropose`: {
+        const c = int(args[0]);
+        if (!this.councils[c]) throw new ChainError(`pqcouncil: no council ${c}`);
+        checkText('pqcouncil: text', str(args[2]), 280);
+        return q(
+          this.digestAuthorize(r.pqcouncil, str(args[1]), int(args[3]), `propose|${c}|${str(args[2])}`),
+        );
+      }
       case `${r.pqcouncil}.DigestApprove`: {
         const [c, p] = [int(args[0]), int(args[1])];
         const pr = this.mustProposal(c, p);
@@ -355,10 +362,18 @@ export class MockChain implements ChainClient {
           return this.commit(func, args, { returned: this.councils.length - 1 });
         }
         case `${r.pqcouncil}.Propose`: {
-          const c = int(args[0]);
-          if (!this.councils[c]) throw new ChainError(`pqcouncil: no council ${c}`);
-          checkText('pqcouncil: text', args[1], 280);
-          this.proposals.push({ council: c, text: args[1], approvals: new Map(), passedAt: 0 });
+          // Signed by a member; proposing counts as that member's approval.
+          const [cs, id, text, dl, sig] = args;
+          const c = int(cs);
+          const cl = this.councils[c];
+          if (!cl) throw new ChainError(`pqcouncil: no council ${c}`);
+          checkText('pqcouncil: text', text, 280);
+          if (!cl.members.includes(id))
+            throw new ChainError(`pqcouncil: "${id}" is not a member of council ${c}`);
+          const key = this.authorize(r.pqcouncil, id, int(dl), `propose|${c}|${text}`, sig);
+          const pr: Proposal = { council: c, text, approvals: new Map([[id, key]]), passedAt: 0 };
+          if (pr.approvals.size >= cl.threshold) pr.passedAt = this.h;
+          this.proposals.push(pr);
           return this.commit(func, args, { returned: this.proposals.length - 1 });
         }
         case `${r.pqcouncil}.Approve`: {
@@ -436,7 +451,10 @@ export class MockChain implements ChainClient {
       height,
       gasUsed: gas,
       preview: true,
-      gasNote: 'recorded for this call in docs/e2e-gnodev.md; not measured here',
+      gasNote:
+        gas == null
+          ? 'no figure is recorded for this call'
+          : 'the figure docs/e2e-gnodev.md records for this call, not measured here',
       ...extra,
     };
   }

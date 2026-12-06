@@ -111,6 +111,17 @@ async function shoot(browser, vp, tag, save = true) {
   await at('#verify .legend', 40);
   await snap('10-verify-tampered-legend');
 
+  // Council: second key, 2-of-2, propose (signed), approve with the second key.
+  await at('#council');
+  await page.getByRole('button', { name: /Set up a 2-of-2 council/ }).click();
+  await page.getByRole('button', { name: /Propose as you/ }).waitFor({ timeout: 60_000 });
+  await page.getByRole('button', { name: /Propose as you/ }).click();
+  await page.locator('#council .tally li.ok').first().waitFor({ timeout: 60_000 });
+  await page.getByRole('button', { name: /Approve as the second key/ }).click();
+  await page.locator('#council .tally-state .ok').waitFor({ timeout: 60_000 });
+  await at('#council .council', 20);
+  await snap('14-council-passed');
+
   await at('#vault');
   await snap('11-vault');
   await at('#use');

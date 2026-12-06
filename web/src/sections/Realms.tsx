@@ -8,6 +8,7 @@ import { evalInt } from '../chain/types';
 import {
   approveSpec,
   attestSpec,
+  proposeSpec,
   deadlineFromNow,
   registerSpec,
   setMessageSpec,
@@ -219,7 +220,7 @@ _, key := pqid.Authorize(cross(cur), id, deadline, payload, sig)`}</Code>
 
 // ---------------------------------------------------------------- Council
 
-type CouncilState = { second: Ident; council: number; proposal: number; text: string };
+type CouncilState = { second: Ident; council: number; proposal: number | null; text: string };
 
 export function Council() {
   const { ident, signer } = useIdentity();
@@ -243,11 +244,10 @@ export function Council() {
         registerSpec(config.realms, second.pk, await deadlineFromNow(client)),
         s2,
       );
-      setBusy('Creating a 2-of-2 council and a proposal…');
+      setBusy('Creating a 2-of-2 council…');
       const text = 'Adopt post-quantum approval for the treasury';
       const c = await client.relay(config.realms.pqcouncil, 'NewCouncil', [`${ident.id},${second.id}`, '2']);
-      const p = await client.relay(config.realms.pqcouncil, 'Propose', [String(c.returned ?? 0), text]);
-      setSetup({ second, council: c.returned ?? 0, proposal: p.returned ?? 0, text });
+      setSetup({ second, council: c.returned ?? 0, proposal: null, text });
       setTally({ approvals: [], passedAt: 0 });
     } catch (e) {
       setErr((e as Error).message);
@@ -256,20 +256,30 @@ export function Council() {
     }
   }
 
-  async function approve(who: 'you' | 'second') {
+  async function propose() {
     if (!setup || !ident || !signer) return;
-    const id = who === 'you' ? ident.id : setup.second.id;
-    const s = who === 'you' ? signer : makeSigner(setup.second);
+    const r = await call.run(
+      proposeSpec(config.realms, setup.council, ident.id, setup.text, await deadlineFromNow(client)),
+      signer,
+    );
+    if (r?.relay.returned == null) return;
+    const pr = mock().proposal(setup.council, r.relay.returned);
+    setSetup({ ...setup, proposal: r.relay.returned });
+    setTally({ approvals: pr.approvals, passedAt: pr.passedAt });
+  }
+
+  async function approveSecond() {
+    if (!setup || setup.proposal == null) return;
     await call.run(
       approveSpec(
         config.realms,
         setup.council,
         setup.proposal,
         setup.text,
-        id,
+        setup.second.id,
         await deadlineFromNow(client),
       ),
-      s,
+      makeSigner(setup.second),
     );
     const pr = mock().proposal(setup.council, setup.proposal);
     setTally({ approvals: pr.approvals, passedAt: pr.passedAt });
@@ -290,23 +300,23 @@ export function Council() {
             approval after it passed was refused (docs/e2e-gnodev.md, step 13).
           </Note>
           <Note label="Relayer">
-            <code>NewCouncil</code> and <code>Propose</code> are ordinary account calls and are not on the
-            relayer's allowlist.{' '}
-            {isPreview ? 'The preview runs them directly.' : 'Create the council with gnokey.'}
+            <code>Propose</code> and <code>Approve</code> are signed and relayed. <code>NewCouncil</code> is
+            an ordinary account call, not on the relayer's allowlist.{' '}
+            {isPreview ? 'The preview runs it directly.' : 'Create the council with gnokey.'}
           </Note>
         </>
       }
     >
       <p>
         <code>r/pqcouncil</code> passes a short text resolution once a threshold of member identities approve
-        it. Each approval signs council, proposal and text, so it cannot be moved to another proposal with the
-        same words.
+        it. A member proposes with a signature, which counts as its approval. Each approval signs council,
+        proposal and text, so it cannot be moved to another proposal with the same words.
       </p>
       <NeedsKey>
         {!isPreview ? (
           <p className="muted">
-            On a chain, create the council and proposal with gnokey, then approve here. The live approval form
-            is not built in this round.
+            On a chain, create the council with gnokey. The live propose and approve forms are not built in
+            this round.
           </p>
         ) : !setup ? (
           <div className="actions">
@@ -318,7 +328,8 @@ export function Council() {
         ) : (
           <div className="council">
             <p className="mono small">
-              council {setup.council} · proposal {setup.proposal} · “{setup.text}”
+              council {setup.council} ·{' '}
+              {setup.proposal == null ? 'no proposal yet' : `proposal ${setup.proposal}`} · “{setup.text}”
             </p>
             <ul className="tally">
               <li className={approved(ident!.id) ? 'ok' : ''}>
@@ -336,19 +347,14 @@ export function Council() {
               )}
             </p>
             <div className="actions">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => approve('you')}
-                disabled={approved(ident!.id)}
-              >
-                Approve as you
+              <button type="button" className="btn" onClick={propose} disabled={setup.proposal != null}>
+                Propose as you (counts as your approval)
               </button>
               <button
                 type="button"
                 className="btn"
-                onClick={() => approve('second')}
-                disabled={approved(setup.second.id)}
+                onClick={approveSecond}
+                disabled={setup.proposal == null || approved(setup.second.id)}
               >
                 Approve as the second key
               </button>
@@ -356,7 +362,7 @@ export function Council() {
           </div>
         )}
         {err && <p className="flow-error">{err}</p>}
-        <FlowLog state={call.state} title="Approve · pqcouncil.Approve" />
+        <FlowLog state={call.state} title="Propose and approve · pqcouncil" />
       </NeedsKey>
       <Code label="r/pqcouncil">{`payload := "approve|" + strconv.Itoa(c) + "|" + strconv.Itoa(p) + "|" + pr.text
 _, key := pqid.Authorize(cross(cur), id, deadline, payload, sig)

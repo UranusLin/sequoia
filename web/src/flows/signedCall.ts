@@ -174,6 +174,26 @@ export function approveSpec(
   };
 }
 
+export function proposeSpec(
+  realms: Realms,
+  council: number,
+  id: string,
+  text: string,
+  deadline: number,
+): CallSpec {
+  return {
+    realm: realms.pqcouncil,
+    func: 'Propose',
+    args: [String(council), id, text, String(deadline)],
+    digest: `DigestPropose(${council}, ${goString(id)}, ${goString(text)}, ${deadline})`,
+    action: 'authorize',
+    caller: realms.pqcouncil,
+    id,
+    deadline,
+    payload: utf8(`propose|${council}|${text}`),
+  };
+}
+
 export function setMessageSpec(realms: Realms, adminId: string, msg: string, deadline: number): CallSpec {
   return {
     realm: realms.pqconfig,
