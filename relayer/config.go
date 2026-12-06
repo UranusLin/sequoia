@@ -13,6 +13,7 @@ type Config struct {
 	Listen         string
 	RPCURL         string
 	ChainID        string
+	Namespace      string
 	Realms         map[string]string // short name -> realm path
 	AllowlistFile  string
 	GasFee         string
@@ -59,9 +60,9 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		RequestTimeout: time.Duration(e.int64("RELAYER_REQUEST_TIMEOUT_SEC", 120)) * time.Second,
 		Realms:         map[string]string{},
 	}
-	ns := e.str("RELAYER_NAMESPACE", "slhgno")
+	c.Namespace = e.str("RELAYER_NAMESPACE", "slhgno")
 	for _, n := range realmNames {
-		c.Realms[n] = e.str("RELAYER_REALM_"+strings.ToUpper(n), "gno.land/r/"+ns+"/"+n)
+		c.AddRealm(n, getenv)
 	}
 	if e.err != nil {
 		return c, e.err
@@ -75,6 +76,20 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		return c, fmt.Errorf("queue size, burst sizes and body limit must be positive (body at least 1024)")
 	}
 	return c, nil
+}
+
+// AddRealm sets the path of the realm called name: RELAYER_REALM_<NAME>, or
+// gno.land/r/<namespace>/<name>. An allowlist file may name realms beyond
+// the five built in; they get their paths here.
+func (c *Config) AddRealm(name string, getenv func(string) string) {
+	if _, ok := c.Realms[name]; ok {
+		return
+	}
+	p := strings.TrimSpace(getenv("RELAYER_REALM_" + strings.ToUpper(name)))
+	if p == "" {
+		p = "gno.land/r/" + c.Namespace + "/" + name
+	}
+	c.Realms[name] = p
 }
 
 // LoadKeySource reads the key variables and removes them from the process

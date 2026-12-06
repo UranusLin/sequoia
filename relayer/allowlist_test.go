@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/base64"
+	"os"
 	"strings"
 	"testing"
 )
@@ -103,5 +104,45 @@ func TestAllow128f(t *testing.T) {
 func TestAllowlistNeedsRealmPath(t *testing.T) {
 	if _, err := NewValidator(DefaultAllowlist(), map[string]string{"pqid": "x"}, false); err == nil {
 		t.Fatal("an entry for a realm without a path must be refused")
+	}
+}
+
+func TestLoadAllowlistFile(t *testing.T) {
+	dir := t.TempDir()
+	write := func(s string) string {
+		p := dir + "/a.json"
+		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	es, err := LoadAllowlist(write(`[{"realm":"myapp","func":"Do","gasWanted":70000000,
+		"args":[{"name":"id","type":"id"},{"name":"msg","type":"text","min":1,"max":10},{"name":"sig","type":"sig"}]}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := testConfig()
+	cfg.Namespace = "ns"
+	cfg.AddRealm("myapp", func(string) string { return "" })
+	v, err := NewValidator(es, cfg.Realms, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := v.Check("myapp", "Do", []string{testSID, "hi", b64n(sigSize128)})
+	if err != nil || c.Path != "gno.land/r/ns/myapp" || c.GasWanted != 70_000_000 {
+		t.Fatalf("custom entry: %+v %v", c, err)
+	}
+	if _, err := v.Check("pqboard", "Post", []string{testSID, "hi", "1", b64n(sigSize128)}); err == nil {
+		t.Fatal("a file replaces the built-in list")
+	}
+	for name, s := range map[string]string{
+		"unknown type": `[{"realm":"myapp","func":"Do","gasWanted":1,"args":[{"name":"x","type":"coins"}]}]`,
+		"bad realm":    `[{"realm":"../evil","func":"Do","gasWanted":1,"args":[]}]`,
+		"no gas":       `[{"realm":"myapp","func":"Do","args":[]}]`,
+		"not json":     `{`,
+	} {
+		if _, err := LoadAllowlist(write(s)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }

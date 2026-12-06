@@ -36,6 +36,9 @@ func run(log *slog.Logger) error {
 		if entries, err = LoadAllowlist(cfg.AllowlistFile); err != nil {
 			return err
 		}
+		for _, e := range entries {
+			cfg.AddRealm(e.Realm, os.Getenv)
+		}
 	}
 	v, err := NewValidator(entries, cfg.Realms, cfg.Allow128f)
 	if err != nil {

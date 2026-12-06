@@ -119,10 +119,9 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		lg.Info("relay refused", "reason", "bad json")
-		writeErr(w, http.StatusBadRequest, "body must be {\"realm\", \"func\", \"args\": [strings]}: "+err.Error())
+		writeErr(w, http.StatusBadRequest, "body must be {\"realm\", \"func\", \"args\": [strings]}: "+clipN(err.Error(), 200))
 		return
 	}
-	lg = lg.With("realm", req.Realm, "func", req.Func, "nargs", len(req.Args))
 	c, err := s.validator.Check(req.Realm, req.Func, req.Args)
 	if err != nil {
 		var ve *ValidationError
@@ -130,11 +129,11 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 		if errors.As(err, &ve) {
 			status = ve.Status
 		}
-		lg.Info("relay refused", "reason", "validation", "error", err.Error())
+		lg.Info("relay refused", "reason", "validation", "nargs", len(req.Args), "error", err.Error())
 		writeErr(w, status, err.Error())
 		return
 	}
-	lg = lg.With("id", c.ID, "argBytes", c.ArgSizes, "gasWanted", c.GasWanted)
+	lg = lg.With("realm", c.Path, "func", c.Func, "id", c.ID, "argBytes", c.ArgSizes, "gasWanted", c.GasWanted)
 
 	if ok, wait := s.budget.Reserve(c.GasWanted, s.maxUgnot); !ok {
 		lg.Warn("relay refused", "reason", "daily budget")

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -23,6 +24,7 @@ type fakeChain struct {
 	maxRun   int
 	gate     chan struct{}
 	fail     string // simulated realm panic
+	nodeErr  error  // node failure: outcome unknown
 	simulate []bool
 }
 
@@ -39,6 +41,9 @@ func (f *fakeChain) Submit(_ context.Context, c *Checked, simulate bool) (Result
 	f.mu.Lock()
 	f.running--
 	f.mu.Unlock()
+	if f.nodeErr != nil {
+		return Result{}, f.nodeErr
+	}
 	if f.fail != "" {
 		return Result{GasUsed: 49_000_000, Error: f.fail}, nil
 	}
@@ -62,6 +67,11 @@ func testConfig() Config {
 
 func newTestServer(t *testing.T, cfg Config, chain *fakeChain) (*Server, *bytes.Buffer) {
 	t.Helper()
+	return newTestServerInfo(t, cfg, chain, chain)
+}
+
+func newTestServerInfo(t *testing.T, cfg Config, chain Chain, info ChainInfo) (*Server, *bytes.Buffer) {
+	t.Helper()
 	v, err := NewValidator(DefaultAllowlist(), cfg.Realms, cfg.Allow128f)
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +84,7 @@ func newTestServer(t *testing.T, cfg Config, chain *fakeChain) (*Server, *bytes.
 	go q.Run(ctx)
 	s := NewServer(cfg, DefaultAllowlist(), v,
 		NewRateLimiter(clk.now, cfg.IPPerMin, cfg.IPBurst, cfg.GlobalPerMin, cfg.GlobalBurst),
-		NewBudget(clk.now, cfg.DailyGas, cfg.DailyUgnot), q, chain,
+		NewBudget(clk.now, cfg.DailyGas, cfg.DailyUgnot), q, info,
 		slog.New(slog.NewJSONHandler(logs, nil)), clk.now)
 	return s, logs
 }
@@ -294,30 +304,81 @@ func TestCORS(t *testing.T) {
 	}
 }
 
+// TestHealthAndConfigShowNoSecrets builds the real GnoChain from a mnemonic
+// (its RPC points nowhere) and checks that no response contains it.
 func TestHealthAndConfigShowNoSecrets(t *testing.T) {
-	const mnemonic = "secret words that must never appear anywhere in any response at all"
+	mnemonic := testMnemonic(t)
 	env := map[string]string{"RELAYER_MNEMONIC": mnemonic, "RELAYER_KEY_PASSWORD": "hunter2"}
 	ks := LoadKeySource(func(k string) string { return env[k] }, func(k string) error { delete(env, k); return nil })
 	if ks.Mnemonic != mnemonic || len(env) != 0 {
 		t.Fatalf("key variables must be read, then removed from the environment: %v", env)
 	}
-	s, _ := newTestServer(t, testConfig(), &fakeChain{})
+	gc, err := NewGnoChain("http://127.0.0.1:1", "dev", "1000000ugnot", "2000000ugnot", KeySource{Mnemonic: ks.Mnemonic})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, logs := newTestServerInfo(t, testConfig(), &fakeChain{}, gc)
+	words := strings.Fields(mnemonic)
 	for _, p := range []string{"/v1/health", "/v1/config"} {
 		w := do(s.Handler(), "GET", p, "")
-		if w.Code != 200 {
-			t.Fatalf("%s: %d", p, w.Code)
-		}
 		body := w.Body.String()
-		if strings.Contains(body, "secret words") || strings.Contains(body, "hunter2") {
+		if strings.Contains(body, strings.Join(words[:3], " ")) || strings.Contains(body, "hunter2") {
 			t.Fatalf("%s leaks a secret", p)
 		}
-		if !strings.Contains(body, testAddr) {
+		if !strings.Contains(body, gc.Address()) {
 			t.Fatalf("%s: no relayer address: %s", p, body)
 		}
+	}
+	if w := do(s.Handler(), "GET", "/v1/health", ""); w.Code != 503 || !strings.Contains(w.Body.String(), `"chainReachable":false`) {
+		t.Fatalf("unreachable node: %d %s", w.Code, w.Body)
+	}
+	if strings.Contains(logs.String(), words[0]+" "+words[1]) {
+		t.Fatal("mnemonic in logs")
 	}
 	w := do(s.Handler(), "GET", "/v1/config", "")
 	var pc publicConfig
 	if err := json.Unmarshal(w.Body.Bytes(), &pc); err != nil || len(pc.Allowlist) != 7 || pc.Realms["pqboard"] != "gno.land/r/ns/pqboard" {
 		t.Fatalf("config: %s", w.Body)
+	}
+}
+
+func TestRelayNodeError(t *testing.T) {
+	cfg := testConfig()
+	s, _ := newTestServer(t, cfg, &fakeChain{nodeErr: errors.New("connection refused")})
+	w := do(s.Handler(), "POST", "/v1/relay", postBody("hi"))
+	if w.Code != 502 {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	// Unknown outcome: the whole reservation (gas cap; fee + deposit cap) is charged.
+	if st := s.budget.Status(); st.GasUsed != 90_000_000 || st.UgnotSpent != 3_000_000 {
+		t.Fatalf("budget %+v", st)
+	}
+}
+
+// TestHostileInputStaysSmall sends a huge realm name and a signature where
+// the parameter set belongs, and checks that neither the response nor the
+// log echoes them.
+func TestHostileInputStaysSmall(t *testing.T) {
+	s, logs := newTestServer(t, testConfig(), &fakeChain{})
+	sig := b64n(sigSize128)
+	bodies := []string{
+		`{"realm":"` + strings.Repeat("r", 50_000) + `","func":"Post","args":[]}`,
+		`{"realm":"pqid","func":"` + strings.Repeat("f", 50_000) + `","args":[]}`,
+		`{"realm":"pqid","func":"Register","args":["` + sig + `","x","1","` + sig + `"]}`,
+		`{"realm":"pqid","` + strings.Repeat("k", 50_000) + `":1}`,
+	}
+	for i, b := range bodies {
+		w := do(s.Handler(), "POST", "/v1/relay", b)
+		if w.Code < 400 || w.Body.Len() > 400 {
+			t.Errorf("body %d: status %d, %d-byte response", i, w.Code, w.Body.Len())
+		}
+	}
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		if len(line) > 600 {
+			t.Errorf("%d-byte log line", len(line))
+		}
+	}
+	if strings.Contains(logs.String(), sig[:100]) {
+		t.Error("signature in logs")
 	}
 }

@@ -87,6 +87,11 @@ func LoadAllowlist(path string) ([]Entry, error) {
 		return nil, fmt.Errorf("allowlist %s: %v", path, err)
 	}
 	for _, e := range es {
+		if !reRealmName.MatchString(e.Realm) {
+			return nil, fmt.Errorf("allowlist %s: realm name %q must match %s", path, clip(e.Realm), reRealmName)
+		}
+	}
+	for _, e := range es {
 		if e.Realm == "" || e.Func == "" || e.GasWanted <= 0 {
 			return nil, fmt.Errorf("allowlist %s: entry %s.%s needs realm, func and a positive gasWanted", path, e.Realm, e.Func)
 		}
@@ -97,6 +102,18 @@ func LoadAllowlist(path string) ([]Entry, error) {
 		}
 	}
 	return es, nil
+}
+
+// clip shortens a client-supplied string for logs and error messages.
+func clip(s string) string {
+	return clipN(s, 64)
+}
+
+func clipN(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "...(" + strconv.Itoa(len(s)) + " bytes)"
 }
 
 func knownType(t string) bool {
@@ -120,9 +137,10 @@ func refuse(status int, format string, a ...any) error {
 }
 
 var (
-	reID      = regexp.MustCompile(`^(pq1[0-9a-f]{40}|g1[02-9ac-hj-np-z]{38})$`)
-	reAddress = regexp.MustCompile(`^g1[02-9ac-hj-np-z]{38}$`)
-	reHash    = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	reID        = regexp.MustCompile(`^(pq1[0-9a-f]{40}|g1[02-9ac-hj-np-z]{38})$`)
+	reAddress   = regexp.MustCompile(`^g1[02-9ac-hj-np-z]{38}$`)
+	reHash      = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	reRealmName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 )
 
 // Validator checks requests against the allowlist.
@@ -163,14 +181,14 @@ type Checked struct {
 func (v *Validator) Check(realm, fn string, args []string) (*Checked, error) {
 	path, ok := v.paths[realm]
 	if !ok {
-		return nil, refuse(403, "realm %q is not served by this relayer", realm)
+		return nil, refuse(403, "realm %q is not served by this relayer", clip(realm))
 	}
 	e, ok := v.entries[path+"."+fn]
 	if !ok {
-		return nil, refuse(403, "%s.%s is not on this relayer's allowlist", path, fn)
+		return nil, refuse(403, "%s.%s is not on this relayer's allowlist", path, clip(fn))
 	}
 	if len(args) != len(e.Args) {
-		return nil, refuse(400, "%s takes %d arguments, got %d", fn, len(e.Args), len(args))
+		return nil, refuse(400, "%s takes %d arguments, got %d", e.Func, len(e.Args), len(args))
 	}
 	c := &Checked{Path: path, Func: fn, Args: args, GasWanted: e.GasWanted}
 	for i, spec := range e.Args {
@@ -191,7 +209,7 @@ func (v *Validator) checkArg(spec ArgSpec, s string) error {
 		if s == param128s || (s == param128f && v.allow128f) {
 			return nil
 		}
-		return fmt.Errorf("parameter set %q is not accepted here", s)
+		return fmt.Errorf("parameter set %q is not accepted here", clip(s))
 	case argPubKey:
 		return checkB64(s, pkSize)
 	case argSig:

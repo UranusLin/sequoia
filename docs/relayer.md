@@ -94,7 +94,9 @@ file.
 `RELAYER_ALLOWLIST_FILE` replaces the built-in list with a JSON array of
 `{"realm": "pqboard", "func": "Post", "gasWanted": 90000000, "args": [{"name": "id", "type": "id"}, …]}`.
 Types: `param`, `pubkey`, `sig`, `id`, `address`, `int`, `hash`, `text` (with `min`, `max` in bytes).
-`realm` is a short name; its path comes from the realm configuration below.
+`realm` is a short name (`[a-z][a-z0-9_]*`); its path is `RELAYER_REALM_<NAME>`, or
+`gno.land/r/<namespace>/<name>`, so a file can add realms beyond the five built in (tested with a
+temporary file: a custom entry is served, unknown types and bad realm names are refused).
 
 ## Configuration
 
@@ -126,11 +128,13 @@ Environment variables (see `relayer/.env.example`). Defaults suit a local gnodev
 
 ### The key
 
-The relayer reads the key variables once at start, removes `RELAYER_MNEMONIC` and
-`RELAYER_KEY_PASSWORD` from its environment, and keeps the key only in an in-memory gnoclient keybase
+The relayer reads the key variables once at start, unsets `RELAYER_MNEMONIC` and
+`RELAYER_KEY_PASSWORD` (so a process it started would not inherit them; this does not scrub the
+process's initial environment block, `/proc/<pid>/environ` or `docker inspect`), and keeps the key only in an in-memory gnoclient keybase
 (mnemonic) or the given keybase directory. It never logs, returns or writes the key: errors about it do not
-echo it, `/v1/config` is built field by field from public values, and a test checks that neither
-endpoint contains a mnemonic or password. Use a dedicated testnet key holding only what you are willing to
+echo it (tested), `/v1/config` is built field by field from public values, and a unit test builds the
+real gnoclient signer from a mnemonic and checks that neither endpoint nor the log contains it. The e2e
+run checks the same against the live relayer. Use a dedicated testnet key holding only what you are willing to
 lose.
 
 ## Limits and cost control
@@ -138,8 +142,8 @@ lose.
 In order, for each `POST /v1/relay`:
 
 1. **Rate limit**: one token from the client's bucket and one from the global bucket, before the body is
-   read. Every request counts, including ones refused later. Idle per-IP entries are dropped after a
-   minute. CORS preflights are not counted.
+   read. Every request counts, including ones refused later. At most once a minute, per-IP entries whose
+   bucket has refilled are dropped. CORS preflights are not counted.
 2. **Body size**: `Content-Length` over the cap → 413; bodies without one are cut at the cap. The
    largest valid call, a 128f `Rotate` with two 17,088-byte signatures, is about 46 KB, under the 64 KB default (tested).
 3. **Allowlist and argument checks** (400/403).
@@ -152,10 +156,12 @@ In order, for each `POST /v1/relay`:
    the account sequence is read fresh for each call and never raced. When `RELAYER_QUEUE_SIZE` calls are
    already waiting → 429.
 6. **Simulation** (gnoclient `SimulateResult`, with the signature bytes zeroed, as gnokey does): a call
-   that would fail (bad signature, expired deadline, board cooldown, replay, out of gas) is answered 422
+   that would fail is answered 422
    with the realm's panic message and is never broadcast, so it costs no fee. Simulation is free for the
    relayer but not for the node: a bad signature still makes the node run one SLH-DSA verification
-   (about 50 M gas of CPU). Only the rate limits bound that.
+   (about 50 M gas of CPU). Only the rate limits bound that. Shown on chain: a bad signature and the board
+   cooldown (steps 7 and 8b below). Expired deadlines, replays and out-of-gas go through the same path
+   (a failing `DeliverTx` in simulation) but were not run through the relayer.
 7. **Gas cap**: the transaction's `GasWanted` is the function's cap; the call cannot use more.
 
 ## Running it
@@ -223,26 +229,27 @@ One run, Gno v1.8.1, 128s key, full log in `.scratch/relayer-e2e.log` (git-ignor
 | Step | Request | Result | Gas used | Relayer paid (ugnot) |
 |---|---|---|---|---|
 | 0 | `GET /v1/health`, `GET /v1/config`; CORS preflight from the allowed and another origin | 200, 200; 204, 403 | - | - |
-| 2 | `pqid.Register` (10,650-byte body) | 200, standalone identity created (`KindOf` = `standalone`) | 49,573,008 | 1,439,900 |
-| 3 | `pqboard.Post` | 200 | 53,358,229 | 1,488,900 |
-| 4 | `pqnotary.Attest` | 200, shown on the notary's document page | 54,291,149 | 2,092,800 |
+| 2 | `pqid.Register` (10,650-byte body) | 200, standalone identity created (`KindOf` = `standalone`) | 50,073,238 | 1,439,900 |
+| 3 | `pqboard.Post` | 200 | 53,811,099 | 1,488,900 |
+| 4 | `pqnotary.Attest` | 200, shown on the notary's document page | 55,521,567 | 2,092,800 |
 | 5 | `pqvault.Deposit` | 403 not on the allowlist | - | 0 |
 | 5 | body with a `"send"` field | 400 unknown field | - | 0 |
 | 6 | 70,067-byte body | 413 | - | 0 |
-| 7 | `Attest` with a valid signature over another note, simulation **on** | 422 `pqid: invalid signature for gno.land/r/slhgno/pqnotary`, `broadcast: false`; balance and sequence unchanged (sequence 3 before and after) | 50,314,597 (simulated) | **0** |
-| 8 | the same request, simulation **off** | 422, same message, in block 9; sequence 3 → 4 | 50,314,597 | **1,000,000** |
+| 7 | `Attest` with a valid signature over another note, simulation **on** | 422 `pqid: invalid signature for gno.land/r/slhgno/pqnotary`, `broadcast: false`; balance and sequence unchanged (sequence 3 before and after) | 50,973,619 (simulated) | **0** |
+| 8 | the same request, simulation **off** | 422, same message, in block 9; sequence 3 → 4 | 50,973,619 | **1,000,000** |
 | 8b | a second board post right away | 422 `pqboard: cooldown; pq1… may post again at height 15` (simulation) | 2,962,896 (simulated) | 0 |
 | 9 | tenth request from the same IP | 429, `Retry-After: 59` | - | 0 |
 
 The fee is flat (1,000,000 ugnot per transaction whatever the gas). The rest of "paid" is the storage
 deposit for the realm state the call created (100 ugnot per byte on gnodev: 4,399 B for Register,
 4,889 B for the post, 10,928 B for the attestation). After the run `/v1/health` showed the budget at
-157,222,386 gas and 5,021,600 ugnot spent: the three successful calls only (the second relayer, which paid
+159,405,904 gas and 5,021,600 ugnot spent: the three successful calls only (the second relayer, which paid
 for step 8, keeps its own budget).
 
 The relayer's log has one JSON line per request with the client IP, realm, function, identity, argument
-sizes (`"argBytes":[43,64,11,3,10476]`), gas, fee and outcome; the longest line was 463 bytes. The script
-fails if the bad signature or the mnemonic appears in either relayer's log.
+sizes (`"argBytes":[43,64,11,3,10476]`), gas, fee and outcome; the longest line was 462 bytes. The script
+fails if the bad signature appears in either relayer's log, or if the mnemonic (or its first three words)
+appears in either log or in the saved `/v1/health` and `/v1/config` responses.
 
 ## Abuse and what is not handled
 
@@ -252,7 +259,9 @@ fails if the bad signature or the mnemonic appears in either relayer's log.
   the global rate, and the daily budget: an attacker with many IPs can spend the whole daily budget, after
   which the relayer refuses everyone until 00:00 UTC. There is no proof of work, captcha, account age or
   fee; add one in front of it for anything beyond a demo.
-- **Shared IPs.** Visitors behind one NAT share one bucket. With `RELAYER_TRUST_PROXY=true` and no proxy
+- **Shared IPs and IPv6.** Visitors behind one NAT share one bucket. The bucket is per address, not per
+  prefix, so one IPv6 host with a /64 has as many buckets as it likes; only the global limit and the
+  budget stop it. With `RELAYER_TRUST_PROXY=true` and no proxy
   in front, a client can pick its own IP: enable it only behind a proxy you run.
 - **Simulated failures** cost the relayer nothing on chain but cost the node an SLH-DSA verification each.
   Only rate limits bound them. With simulation off, each bad signature costs one full fee (step 8).
@@ -265,5 +274,8 @@ fails if the bad signature or the mnemonic appears in either relayer's log.
 - **Front-running/censorship.** The relayer sees calls before they are public and could hold them back
   until a deadline passes. A user who suspects this submits elsewhere.
 - **Node trust.** The relayer believes its RPC node about simulation results and balances.
-- **Not covered by tests:** the Dockerfile build, a public testnet, behaviour under real concurrent
-  load, and a full queue against a real node (the queue is tested with a fake chain).
+- **Not covered by tests:** the Dockerfile build; a public testnet; behaviour under real concurrent
+  load; a full queue and the 504 timeout against a real node (the queue, the 502 path and its budget
+  charge are tested with a fake chain). Only `Register`, `Post` and `Attest` were sent through the
+  relayer on chain; `Rotate`, `Revoke`, `Withdraw` and `Approve` are checked by the unit tests for
+  argument shape only. 128f was never run on chain through the relayer.

@@ -85,8 +85,8 @@ sequence() { gnokey query "auth/accounts/$RELAYER" -remote "$RPC" | sed -n 's/.*
 account() { echo "relayer balance $(balance), sequence $(sequence)"; }
 
 step "0. health and config (public, no secrets)"
-curl -s "$API/v1/health" | jq -c .
-curl -s "$API/v1/config" | jq -c '{chainId, rpcUrl, relayer, realms, simulate, gasFee, maxDeposit, maxBodyBytes, limits,
+curl -s "$API/v1/health" | tee "$S/health0.json" | jq -c .
+curl -s "$API/v1/config" | tee "$S/config.json" | jq -c '{chainId, rpcUrl, relayer, realms, simulate, gasFee, maxDeposit, maxBodyBytes, limits,
 	allowlist: [.allowlist[] | "\(.realm).\(.func) gas<=\(.gasWanted) args=\([.args[].type] | join(","))"]}'
 echo "CORS preflight, allowed origin:    $(curl -s -o /dev/null -w '%{http_code}' -X OPTIONS -H 'Origin: http://localhost:5173' "$API/v1/relay")"
 echo "CORS preflight, other origin:      $(curl -s -o /dev/null -w '%{http_code}' -X OPTIONS -H 'Origin: https://evil.example' "$API/v1/relay")"
@@ -162,11 +162,15 @@ done
 
 sleep 6 # /v1/health caches chain reads for 5 s
 step "10. health after the run"
-curl -s "$API/v1/health" | jq -c .
+curl -s "$API/v1/health" | tee "$S/health1.json" | jq -c .
 
 step "11. relayer logs (simulation on): one JSON line per request, no signatures"
 cat "$S/relayer.log"
 echo "longest log line: $(awk '{ if (length($0) > m) m = length($0) } END { print m }' "$S/relayer.log") bytes"
 if grep -q -F "$BADSIG" "$S/relayer.log" "$S/relayer-nosim.log"; then echo "FAIL: a signature appears in the logs"; exit 1; fi
-if grep -q -F "$MNEMONIC" "$S/relayer.log" "$S/relayer-nosim.log" "$S/resp.json"; then echo "FAIL: mnemonic leaked"; exit 1; fi
-echo "no signature and no mnemonic in the relayer logs"
+WORDS3=$(echo "$MNEMONIC" | awk '{print $1" "$2" "$3}')
+if grep -q -F -e "$MNEMONIC" -e "$WORDS3" "$S"/relayer.log "$S"/relayer-nosim.log "$S"/health0.json "$S"/health1.json "$S"/config.json; then
+	echo "FAIL: mnemonic leaked"
+	exit 1
+fi
+echo "no signature in the relayer logs; no mnemonic (nor its first three words) in the logs, /v1/health or /v1/config"
