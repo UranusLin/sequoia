@@ -24,21 +24,19 @@ type verifier struct {
 }
 
 func newVerifier(p *params, pkSeed []byte) *verifier {
-	maxMsg := p.wotsLen
-	if p.k > maxMsg {
-		maxMsg = p.k
+	// The longest tweakable-hash message is T_len (len n-byte values) or
+	// T_k (k values); base_2b produces len or k digits.
+	maxVals := p.wotsLen
+	if p.k > maxVals {
+		maxVals = p.k
 	}
 	v := &verifier{
 		p:    p,
-		buf:  make([]byte, thashOffset+len(adrsC{})+maxMsg*p.n),
-		tmp:  make([]byte, maxMsg*p.n),
+		buf:  make([]byte, thashOffset+len(adrsC{})+maxVals*p.n),
+		tmp:  make([]byte, maxVals*p.n),
 		node: make([]byte, p.n),
+		base: make([]int, maxVals),
 	}
-	nb := p.wotsLen
-	if p.k > nb {
-		nb = p.k
-	}
-	v.base = make([]int, nb)
 	copy(v.buf[:p.n], pkSeed) // the zero padding is already in place
 	return v
 }

@@ -135,15 +135,26 @@ call, and is the baseline that gets subtracted.
 | SLH-DSA-SHA2-128s | 33 B | empty | 160,468,390 | 121,596,407 | **≈ 38.9 M** |
 | SLH-DSA-SHA2-128f | 3,775 B | 189 B | 448,953,168 | 339,223,636 | **≈ 109.7 M** |
 
-The empty test (`TestGasEmpty`) costs about 0.35-0.6 M, so it makes no
-difference at this scale. Hex decoding is the expensive part of the tests, not
-verification. The figures stay the same from run to run.
+The empty test (`TestGasEmpty`) costs about 0.35-0.6 M, which is negligible
+here. The decode-only baseline is the one subtracted: hex-decoding a vector
+inside the VM costs more than verifying it. The figures are identical from run
+to run.
 
-Almost all of the cost is the roughly 2,000 SHA-256 calls (about 1,850 WOTS+
-chain steps for 128s). `chain` and the Merkle-path loop write the address and
-the running value directly into one reusable hash-input buffer instead of
-calling the generic tweakable hash at every step. This cut the 128s cost from
-about 80 M to 39 M gas. Both loops are tested against the literal pseudocode.
+Each figure is for **one** signature. Cost varies a little between signatures
+(WOTS+ chain lengths depend on the signed values) and grows slowly with message
+length. In one-off measurements on four of the CIRCL 128s vectors (same method),
+it ranged from 38.9 M (33-byte message) to 41.2 M (1,000-byte message,
+255-byte context). The two rows above are not directly comparable, because the
+128f row uses a much longer message.
+
+The cost is mostly interpreter work around the hashes, not SHA-256 itself. A
+bare loop of 2,000 native `sha256.Sum256` calls on 102-byte inputs costs about
+8.6 M gas, while 128s verification needs on average about 2,100 hash calls,
+around 1,850 of them WOTS+ chain steps. `chain` and the Merkle-path loop write
+the address and running value straight into one reusable hash-input buffer
+instead of calling the generic tweakable hash at every step. That cut the 128s
+cost from about 80 M to 39 M gas. Both loops are tested against the literal
+pseudocode.
 
 For reference, Gno v1.8.1's default block gas limit is 3,000,000,000 (`tm2`
 `MaxBlockMaxGas`), and so is `vm.DefaultQueryMaxGas`.
@@ -157,6 +168,13 @@ For reference, Gno v1.8.1's default block gas limit is 3,000,000,000 (`tm2`
   SHA2 sets would need SHA-512 for H_msg, H and T_l, and Gno has no SHA-512.
   `newParams` refuses (panics on) any set with n ≠ 16. The pure
   and internal interfaces are supported; pre-hash HashSLH-DSA is not.
+- **The package directory is too large to deploy as it stands.** `gno`'s
+  `addpkg` uploads `_test.gno` files with the package (`MPUserAll`). The
+  embedded vectors take about 2 MB: `acvp128f_vectors_test.gno` is 1.17 MB,
+  `acvp_vectors_test.gno` 0.69 MB and `vectors_test.gno` 0.12 MB. Gno
+  v1.8.1's default `MaxTxBytes` is 1 MB. Before deploying, the vector files
+  (at least the 128f ACVP file) have to be moved out of the deployed
+  directory, or the package deployed without them.
 - **Gas measured with `gno test` only.** The package has not yet been deployed
   or called in a transaction on a Gno chain. Real transactions add the cost of
   receiving the 7.8 KB signature as an argument, plus storage and transaction

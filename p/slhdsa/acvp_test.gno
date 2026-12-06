@@ -51,8 +51,8 @@ func checkCounts(t *testing.T, cases []acvpCase) {
 
 // runACVP checks every case against the expected verdict.
 func runACVP(t *testing.T, name string, cases []acvpCase,
-	verify func(pk, msg, sig, ctx []byte) bool,
-	verifyInternal func(pk, msg, sig []byte) bool,
+	verifyExt func(pk, msg, sig, ctx []byte) bool,
+	verifyInt func(pk, msg, sig []byte) bool,
 ) {
 	checkCounts(t, cases)
 	passed := 0
@@ -62,9 +62,9 @@ func runACVP(t *testing.T, name string, cases []acvpCase,
 		sig := mustHex(t, c.sig)
 		var got bool
 		if c.external {
-			got = verify(pk, msg, sig, mustHex(t, c.ctx))
+			got = verifyExt(pk, msg, sig, mustHex(t, c.ctx))
 		} else {
-			got = verifyInternal(pk, msg, sig)
+			got = verifyInt(pk, msg, sig)
 		}
 		if got != c.want {
 			t.Errorf("tgId %d tcId %d (%s): got %v, want %v", c.tgID, c.tcID, c.reason, got, c.want)
