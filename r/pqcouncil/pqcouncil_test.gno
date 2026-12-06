@@ -111,10 +111,13 @@ func TestCouncil(cur realm, t *testing.T) {
 	uassert.True(t, strings.Contains(Render("2"), "2 of 2, passed"))
 	uassert.True(t, strings.Contains(Render("council/1"), "Status: **confirmed**"))
 
-	// Council 2 has threshold 1: frank's proposal passes when it is made.
+	// frank's own valid signature does not let him propose to council 1,
+	// where he is not a member.
+	expectDigest(t, DigestPropose(1, f, "Solo resolution", dl), "frank_propose_c1")
 	uassert.AbortsContains(t, cur, "not a member", func() {
-		Propose(cross(cur), 1, f, "Solo resolution", dl, sigOf(t, "frank_propose_c2"))
+		Propose(cross(cur), 1, f, "Solo resolution", dl, sigOf(t, "frank_propose_c1"))
 	})
+	// Council 2 has threshold 1: frank's proposal passes when it is made.
 	testing.SetHeight(110)
 	uassert.Equal(t, 3, Propose(cross(cur), 2, f, "Solo resolution", dl, sigOf(t, "frank_propose_c2")))
 	uassert.True(t, strings.Contains(Render("3"), "1 of 1, passed at height 110"))

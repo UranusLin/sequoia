@@ -47,6 +47,7 @@ mutant $P 's/if !verify\(paramSet, pk, msg, sig\) \{\n\t\tpanic\("pqid: invalid 
 mutant $P 's/msg := encodeMessage\(action, "", id, 0,/msg := encodeMessage(ActionBind, "", id, 0,/' ./r/pqid "pqid: register accepts a bind signature"
 mutant $P 's/encodeMessage\(ActionAuthorize, callerPath, id, rec.epoch,/encodeMessage(ActionAuthorize, callerPath, id, rec.epoch%2,/' ./r/pqid "pqid: rotating back to a key revives its held signatures"
 mutant $P 's/\trec.epoch\+\+\n//' ./r/pqid "pqid: rotation does not advance the epoch"
+mutant $P 's/encodeMessage\(ActionRotateNew, "", id, rec.epoch, curKey,/encodeMessage(ActionRotateNew, "", id, rec.epoch, keyHash(newPk),/' ./r/pqid "pqid: new-key proof does not name the outgoing key"
 mutant $P 's/if v.revoked \{/if false \&\& v.revoked {/; s/panic\("pqid: " \+ id \+ " already has a key; use Rotate"\)/if !v.revoked { panic("pqid: " + id + " already has a key; use Rotate") }/' ./r/pqid "pqid: revoked ID can be created again"
 mutant $P 's/if !caller.IsUserCall\(\) \{\n\t\tpanic\("pqid: Bind/if false {\n\t\tpanic("pqid: Bind/' ./r/pqid "pqid: Bind from a realm"
 
@@ -82,6 +83,7 @@ mutant $A 's/\+ a.role \+/+ "config" +/g' ./r/pqconfig "pqadmin: role not signed
 mutant $A 's/if !isActive\(newID\) \{/if false {/' ./r/pqconfig "pqadmin: offer to an inactive identity"
 mutant $A 's/if !isActive\(id\) \{/if false {/' ./r/pqconfig "pqadmin: first admin not an active identity"
 mutant $A 's/\tauth\(a.id, deadline, a.CancelPayload\(a.pending\), sig\)\n//' ./r/pqconfig "pqadmin: cancel without the admin's signature"
+mutant $A 's/if !\(c >= .a. \&\& c <= .z. \|\| c >= .0. \&\& c <= .9. \|\| c == .-.\) \{/if false {/' ./p/pqadmin "pqadmin: role may contain | (role and action fields could shift)"
 mutant $Q 's/ \|\| caller.Address\(\) != deployer \{/ {/' ./r/pqconfig "pqconfig: Init by an account other than the deployer"
 mutant $Q 's/if admin != nil \{\n\t\tpanic\("pqconfig: already initialised"\)/if false {\n\t\tpanic("pqconfig: already initialised")/' ./r/pqconfig "pqconfig: Init twice"
 mutant $Q 's/cell\(message\)/message/' ./r/pqconfig "pqconfig: message rendered raw"

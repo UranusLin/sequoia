@@ -53,14 +53,15 @@ func TestInit(cur realm, t *testing.T) {
 
 	// As on a chain, where init() records the deploying account.
 	deployer = erin
+	uassert.AbortsContains(t, cur, "is not an active pqid identity", func() { Init(cross(cur), e) }) // not bound yet
+	uassert.AbortsContains(t, cur, "is not an active pqid identity", func() { Init(cross(cur), "<b>x</b>") })
+	pqid.Bind(cross(cur), param, k1, dl, sigOf(t, "erin_bind"))
+	// erin's identity is active now, so these fail only on the caller.
 	testing.SetRealm(testing.NewUserRealm(mallory))
 	uassert.AbortsContains(t, cur, "only the deploying account", func() { Init(cross(cur), e) })
 	testing.SetRealm(testing.NewCodeRealm(appX))
 	uassert.AbortsContains(t, cur, "only the deploying account", func() { Init(cross(cur), e) })
 	testing.SetRealm(testing.NewUserRealm(erin))
-	uassert.AbortsContains(t, cur, "is not an active pqid identity", func() { Init(cross(cur), e) }) // not bound yet
-	uassert.AbortsContains(t, cur, "is not an active pqid identity", func() { Init(cross(cur), "<b>x</b>") })
-	pqid.Bind(cross(cur), param, k1, dl, sigOf(t, "erin_bind"))
 	Init(cross(cur), e)
 	uassert.AbortsContains(t, cur, "already initialised", func() { Init(cross(cur), string(mallory)) })
 	id, _ = Admin()

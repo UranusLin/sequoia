@@ -372,6 +372,8 @@ func main() {
 	m.authorize("erin_propose_c1", "k1", councilPath, "erin", 0, 2, dl, "propose|1|"+text0)
 	m.authorize("k4_c1p2", "k4", councilPath, "sa:k4", 0, 2, dl, "approve|1|2|"+text0)
 	m.authorize("frank_propose_c2", "k3", councilPath, "frank", 0, 0, dl, "propose|2|Solo resolution")
+	// A valid signature by frank for council 1, where he is not a member.
+	m.authorize("frank_propose_c1", "k3", councilPath, "frank", 0, 0, dl, "propose|1|Solo resolution")
 	write(filepath.Join(*root, "r/pqcouncil/fixtures_test.gno"), "pqcouncil", *chainID, keys, m.out)
 }
 

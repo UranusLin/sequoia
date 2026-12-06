@@ -2,7 +2,8 @@
 # Rename the placeholder namespace "slhgno" (gno.land/p/slhgno/..., gno.land/r/slhgno/...)
 # everywhere, then regenerate the signed realm test fixtures, whose messages
 # contain the realm paths. docs/e2e-gnodev.md is left alone: it records the
-# output of a run under the old name. The README's prose mentions of the old
+# output of a run under the old name. So is docs/message-format.md: its worked
+# example is the hex of a fixture signed under the old name. The README's prose mentions of the old
 # name are left too.
 #
 #   tools/rename-ns.sh <new-namespace>
@@ -16,7 +17,7 @@ NEW=${1:?usage: tools/rename-ns.sh <new-namespace>}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
-git grep -lz 'slhgno' -- '*.gno' '*.toml' '*.go' '*.sh' '*.md' ':!tools/rename-ns.sh' ':!docs/e2e-gnodev.md' |
+git grep -lz 'slhgno' -- '*.gno' '*.toml' '*.go' '*.sh' '*.md' ':!tools/rename-ns.sh' ':!docs/e2e-gnodev.md' ':!docs/message-format.md' |
 	xargs -0 perl -pi -e "s{gno\.land/([pr])/slhgno/}{gno.land/\$1/$NEW/}g; s{/r/slhgno/}{/r/$NEW/}g; s{\"slhgno\"}{\"$NEW\"}g"
 
 (cd tools/fixturegen && go run . -root ../.. -ns "$NEW")
