@@ -22,9 +22,11 @@ a key with no account at all, whose transactions anyone (a relayer) can submit.
 | `tools/mutants.sh` | breaks each security check once and requires a failing test |
 | `tools/e2e/gnodev-e2e.sh` | end-to-end run on gnodev ([record](docs/e2e-gnodev.md)) |
 | `tools/e2e/deploy-cost.sh` | `addpkg` gas and storage of every package on a plain gnoland node |
-| `relayer/` | Go HTTP service that submits allowlisted pre-signed calls and pays the gas ([docs](docs/relayer.md)) |
+| `relayer/` | Go HTTP service that submits allowlisted pre-signed calls and pays the gas, with proof of work for `Register`; `relayer/cmd/funder`, the demo funder ([docs](docs/relayer.md)) |
 | `tools/e2e/relayer-e2e.sh` | end-to-end run of the relayer on gnodev |
 | `conformance/slhdsa` | test-only: the full NIST ACVP vector sets (not deployed) |
+| `tools/gas-growth.sh`, `tools/gasgrowth` | gas of fixed probe calls as the realms fill up ([results](docs/e2e-gnodev.md#gas-growth)) |
+| `web/` | showcase website ([docs](docs/web.md)) |
 | `tools/rename-ns.sh`, `tools/vecgen`, `tools/acvpconv` | namespace rename; regenerate test vectors |
 
 The design and its reasoning are in [docs/design.md](docs/design.md), including the review history. The
@@ -73,7 +75,7 @@ func Rotate(cur realm, id, newParamSet string, newPk []byte, deadline int64, sig
 func Revoke(cur realm, id string, deadline int64, sig []byte)
 func Authorize(cur realm, id string, deadline int64, payload string, sig []byte) (nonce uint64, epoch uint64, keyID string)
 
-func Status(id) string; IsActive(id) bool; KindOf(id) string; KeyOf(id) (param, pkB64 string)
+func Status(id) string; IsActive(id) bool; KindOf(id) string; KeyOf(id) (param, pkB64 string)   // current key
 func EpochOf(id) uint64; NonceOf(id) uint64; RealmNonceOf(id, realm) uint64; DeadlineWindow() int64
 func KeyStateOf(id) (active bool, epoch uint64, keyID string)              // for p/pqadmin
 func KeyAt(id, epoch) (param, pkB64 string, since int64)                     // every key ever held
@@ -89,11 +91,13 @@ pqvault.Deposit(cur, id)                                       // -send ugnot; d
 pqvault.Withdraw(cur, id, to, amount, deadline, sig)           // payload withdraw|<to>|<n>ugnot
 pqnotary.Attest(cur, id, docHash, note, deadline, sig)         // payload attest|<hash>|<note>
 pqboard.Post(cur, id, text, deadline, sig)                     // payload post|<text>
+pqboard.PostMessage(n) / pqnotary.AttestationMessage(n)        // the bytes post / attestation n signed
 pqcouncil.NewCouncil(cur, "id1,id2,...", threshold) int     // open; members unconfirmed until they sign
 pqcouncil.Propose(cur, council, id, text, deadline, sig) int  // payload propose|<c>|<text>; a member; counts as its approval
 pqcouncil.Approve(cur, council, proposal, id, deadline, sig)   // payload approve|<c>|<p>|<text>
 pqconfig.Init(cur, firstAdmin)                                 // once, by the deploying account
 pqconfig.SetMessage / OfferAdmin / CancelOffer / AcceptAdmin   // via p/pqadmin, payloads admin…|config|…
+pqconfig.PendingOffer()   // to, offer number, offering admin, its epoch and key ID, expiry, why it cannot be accepted
 ```
 
 Each has a `Digest…` helper returning the exact message to sign. `p/slhdsa`:
@@ -123,8 +127,10 @@ Clients sign with `pqsign call -realm gno.land/r/you/realm -func DoThing -digest
 "x", {deadline})' -payload 'do-thing|x' -id <ID> -args '{id}' -args x -args '{deadline}' -key k.key -from
 <anyone>`. Anyone can submit the transaction. For admin operations, use `p/pqadmin` as `r/pqconfig` does:
 give each `Admin` its own role name, build the `AuthorizeFunc` closure inside your crossing function,
-pass `pqid.IsActive` where asked, and never store either function
-([why](docs/design.md#admin-pattern-ppqadmin-reusable--rpqconfig-example)).
+pass `pqid.KeyStateOf` where asked, and never store either function
+([why](docs/design.md#admin-pattern-ppqadmin-reusable--rpqconfig-example)). If your realm keeps records that
+someone may want to re-verify later, store the `(nonce, epoch, keyID)` that `Authorize` returns and the
+deadline, and offer a helper that calls `pqid.AuthorizedMessage` (as `pqboard.PostMessage` does).
 
 ## Running it
 
@@ -138,9 +144,11 @@ gno test ./...                      # all nine Gno packages
 (cd relayer && go test -race ./...)
 gno fmt -diff ./p/... ./r/... ./conformance/...
 gno lint ./p/... ./r/... ./conformance/...
-tools/mutants.sh                    # 51 deliberate breaks, each must fail a test (needs the files committed)
+tools/mutants.sh                    # 95 deliberate breaks, each must fail a test (needs the files committed)
 tools/e2e/gnodev-e2e.sh 2>&1 | tee .scratch/e2e.log            # local chain, see docs/e2e-gnodev.md
-tools/e2e/relayer-e2e.sh 2>&1 | tee .scratch/relayer-e2e.log   # the relayer, see docs/relayer.md
+tools/e2e/relayer-e2e.sh 2>&1 | tee .scratch/relayer-e2e.log   # the relayer and the funder, see docs/relayer.md
+tools/gas-growth.sh 1000            # gas as the realms fill up (about 4 minutes)
+tools/dev-stack.sh; (cd web && pnpm test && pnpm e2e:live)     # the website, see docs/web.md
 ```
 
 ### pqsign
@@ -154,33 +162,47 @@ cd tools/pqsign && go build -o pqsign .
 ./pqsign rotate   -key alice.key -new alice2.key -id <ID> -from relayer -broadcast
 ./pqsign revoke   -key alice2.key -id <ID> -from relayer -broadcast
 ./pqsign call     ...                     # any realm, see "Use it in your realm"
-./pqsign sign     -key alice.key -msg <base64> -remote <node>   # shows it; checks only the key and the deadline window
+./pqsign sign     -key alice.key -msg <base64> [-expect-new-key <64 hex> | -expect-revoke <ID>]
+./pqsign pow      -url http://relayer -action register -subject <base64 pk>    # {"challenge","nonce"}
+./pqsign verify   -pk <base64> -msg <base64> -sig <base64>                      # re-verify a past signature
 ```
 
 Flags: `-remote` (default `127.0.0.1:26657`), `-chainid` (default `dev`), `-pqid`, `-vault`, `-home` (gnokey
 home), `-deadline` or `-ttl` (default 100 blocks after the node's current height), `-gas-wanted`,
 `-gas-fee`, `-simulate`, `-insecure-password-stdin`; without `-broadcast` it prints the gnokey command.
-Before signing, pqsign decodes the message and refuses unless chain, registry, action, caller realm,
-identity, signing key, deadline and the exact payload are what was asked for, and the deadline is at most
-28,800 blocks above the node's height. The epoch and the nonce are the only fields it takes from the node
-unchecked; a wrong value only makes the signature useless.
+Before signing, pqsign prints every field in full (for a binding or rotation: the parameter set, the
+base64 public key and its SHA-256) and refuses unless chain, registry, action, caller realm, identity,
+signing key, deadline and the exact payload are what was asked for, the deadline is at most 28,800 blocks
+above the node's height, and epoch, nonce and key agree with the registry's read functions (`EpochOf`,
+`NonceOf`/`RealmNonceOf`, `KeyOf`). That last check asks the same node, so it stops a node that lies only in
+the Digest helper (say, a future nonce), not one that lies everywhere; the short default deadline is the
+real bound. `bind`, `register`, `rotate` and `revoke` ask for confirmation on the terminal; `-yes` skips it
+(scripts pipe gnokey's password on stdin). `sign` refuses a registration, binding or rotation unless
+`-expect-new-key` names the full SHA-256 of the key it binds, and a revocation unless `-expect-revoke` names
+the identity.
 
 ### Deploying
 
 Module paths use the placeholder namespace `slhgno`; `tools/rename-ns.sh <namespace>` rewrites them and
-regenerates the fixtures (checked with `longername42` in round two, before this round's changes). Deploy
-order: `p/slhdsa`, `r/pqid`, then the others (`p/pqadmin` before `r/pqconfig`). Deploy `r/pqconfig` from
-the account that will choose its first admin: only that account may call `Init(<pqid ID>)`, once, and
-the ID must already be active in pqid. Package directories as `addpkg` uploads them (tests included) are
-16-504 KB, all under the 1 MB limit; without test files they are 12-44 KB.
+regenerates the fixtures; it also rewrites `NS=` in the scripts. Checked in this round in a scratch clone
+with `longername42`: all nine Gno packages pass there (the website is not rewritten; it takes realm paths
+from `VITE_REALM_*`). Deploy order: `p/slhdsa`, `r/pqid`, then the others (`p/pqadmin` before
+`r/pqconfig`). Deploy `r/pqconfig` from the account that will choose its first admin: only that account may
+call `Init(<pqid ID>)`, once, and the ID must already be active in pqid. `r/pqid` and `r/pqvault` make their
+30-cell activity rings in `init`, so their deploy stores more than in the table below (pqid's ring is about
+40 KB, measured when it was still made by the first call; not re-measured at deploy). Package directories
+as `addpkg` uploaded them at `2709afd` (tests included) were 16-504 KB, all under the 1 MB limit; without
+test files 12-44 KB.
 
 ## What the tests show
 
-38 Gno tests in nine packages, 7 Go tests for pqsign and 23 for the relayer (also under `-race`). Realm
-signatures are real: `tools/fixturegen` makes them with CIRCL from deterministic keys, and regenerating
-them gives identical files. Each fixture records the message it signed, and the tests check that the
-realm's Digest helper returns exactly those bytes. `tools/mutants.sh` disables or weakens each security
-check below, one at a time. All 51 mutants make a test fail.
+40 Gno tests in nine packages, 12 Go tests for pqsign, 37 for the relayer module (relayer, funder, and
+the shared `guard` and `gnochain` packages; also under `-race`), 52 website unit tests and 8 live
+Playwright tests against the dev stack (plus one against the offline preview). Realm signatures are real:
+`tools/fixturegen` makes them with CIRCL from deterministic keys, and regenerating them gives identical
+files. Each fixture records the message it signed, and the tests check that the realm's Digest helper
+returns exactly those bytes. `tools/mutants.sh` disables or weakens each security check below, one at a
+time (66 in Gno, 23 in Go, 6 in the website's TypeScript), and requires a test to fail.
 
 **`p/slhdsa`** (15 tests):
 - One valid NIST ACVP case per parameter set, plus the same case with the last bit flipped.
@@ -197,14 +219,19 @@ check below, one at a time. All 51 mutants make a test fail.
 set (vsId 53), pure external and internal interface: 28 cases per parameter set (4 valid, 24 invalid), with
 the counts checked. It moved out of `p/slhdsa` so the deployed package stays under 1 MB.
 
-**`r/pqid`** (10 tests):
+**`r/pqid`** (11 tests):
 - The message encoding is pinned byte for byte, with the epoch, the 32-byte key ID and the deadline.
   Standalone IDs equal the generator's independent derivation and have 64 hex digits. The two ID syntaxes
   are disjoint and strict: 63, 65 and 40 hex digits (the old truncated form), upper-case hex, non-hex and
   upper-case addresses are refused. The live chain ID is the one signed.
 - **Rotate back** (`TestRotateBack`): an authorization signed by k1 and held back is refused after
   k1 → k2 → k1, although k1 is the key again and the realm nonce has not moved; the same request signed
-  at epoch 2 is accepted.
+  at epoch 2 is accepted, and `Authorize` returns epoch 2. **Key history**: `KeyAt` gives k1, k2, k1 for
+  epochs 0, 1, 2 with their heights; `AuthorizedMessage` rebuilds the held message for epoch 0 exactly
+  (equal to the fixture) and the held signature verifies over it, and not over epoch 1's.
+- **IDs**: `ShortID` is 13 + 6 characters. `KeyStateOf` reports active, epoch and key, and inactive after a
+  revocation. `TestEventRing`: the activity ring keeps the latest 30 events, newest first, in a cycle of
+  exactly 30 cells.
 - **Deadline window**: a deadline exactly 28,800 blocks ahead is accepted; one block more is refused
   before any signature work, by `Authorize` and by the Digest helper.
 - Bind: refused from a realm, for another address with someone else's proof, over another chain or registry
@@ -228,7 +255,8 @@ the counts checked. It moved out of `p/slhdsa` so the deployed package stays und
   Malformed keys, signatures, parameter sets, IDs, payloads and base64. Render: pagination (fixed size, the
   `size` parameter ignored), the identity page with per-realm nonces, no echo of the path.
 
-**`r/pqvault`** (2 tests): deposits need an active identity, a direct user call and ugnot only. Anyone
+**`r/pqvault`** (2 tests): balances and withdrawal history name the full ID, never an abbreviation.
+Deposits need an active identity, a direct user call and ugnot only. Anyone
 funds a standalone identity. The account key alone cannot withdraw. The signature covers recipient,
 amount and deadline. Balances are per identity, and expired signatures are refused. **`to` = the vault's
 own address is refused**, by `Withdraw` and by `DigestWithdraw`. A third party submits; replay is refused,
@@ -237,28 +265,37 @@ A standalone identity, registered and funded by others, withdraws through a thir
 paginated.
 
 **`r/pqnotary`** (2 tests): hash and note checks run before signature work. The signature covers hash,
-note, identity and deadline. Replay is refused. Two identities attest one document. Notes with markdown
+note, identity and deadline. Replay is refused. `AttestationMessage(n)` returns exactly the signed
+fixture message for each attestation. Two identities attest one document. Notes with markdown
 and HTML render escaped. Pages by document and by identity, newest first; pagination.
 
 **`r/pqboard`** (2 tests): length, UTF-8 and line-break checks. The signature covers text and identity.
+`PostMessage(n)` returns exactly the signed fixture message for each post, the board page has the post
+numbers.
 A relayed post; **cooldown**: a validly signed second post is refused until 10 blocks later, without
 consuming the nonce, while another identity can still post. Replay is refused. Markdown and HTML render
 as literal text. Pagination.
 
-**`p/pqadmin`** (1 test): with a fake authoriser and a fake activity check, which identity is asked to
-sign which payload, each naming the role. Inactive first admins and offers to inactive identities are
-refused; malformed roles (`a|b`, upper case, 33 characters) are refused. A refused signature changes
-nothing. A new offer replaces the old one; `CancelOffer` clears it.
+**`p/pqadmin`** (1 test): with a fake authoriser and a fake registry, which identity is asked to sign
+which payload, each naming the role and, for cancel and accept, the offer number. Inactive first admins and
+offers to inactive identities are refused; malformed roles are refused. A refused signature changes
+nothing. A new offer replaces the old one; `CancelOffer` clears it. **An offer is void after the offering
+admin rotates** (and a new offer signed with the new key can be accepted), **after it is revoked**, and
+**after its expiry** (open at height `expires`, refused one block later).
 
-**`r/pqconfig`** (2 tests): before `Init` there is no admin and every admin call panics. `Init` is refused
+**`r/pqconfig`** (3 tests): before `Init` there is no admin and every admin call panics. `Init` is refused
 for a non-deployer, from a realm, twice, and for an identity that is not active. pqid sees `r/pqconfig` as
 the caller through the `/p/` closure, also when called via another realm. The same request signed for the
 `/p/` path or for another realm is refused. **Two roles, one identity**: the realm also holds an
 `operator` admin for erin; an offer signed for one role is refused by the other at the same nonce, both
 ways, and so is an acceptance. An offer by a non-admin or to an inactive ID is refused. A cancel by a
 non-admin is refused; the admin's cancel clears the offer. An accept naming another admin or signed by
-the old admin is refused. After the handover the old admin is refused and the new one is accepted.
-Render escapes a message with markdown and HTML set by the admin.
+the old admin is refused. **An acceptance signed for offer 1 is refused for offer 2** (same identity, same
+nonce, after a cancel). After the handover the old admin is refused and the new one is accepted. Render
+escapes a message with markdown and HTML set by the admin and names the admin in full.
+`TestOfferBoundToKey`, with real signatures: the admin offers the role and then rotates its key in pqid,
+and the offered identity's valid acceptance is refused; a new offer made with the new key expires and is
+refused at `OfferWindow` + 1; a third offer is refused after the admin revokes its identity.
 
 **`r/pqcouncil`** (2 tests): duplicate, inactive, threshold and argument-size checks. Councils created by
 a third party list every member as not confirmed. **Propose** is refused for a non-member, without a
@@ -270,6 +307,30 @@ Approvals by non-members are refused, and so is k4's signature for frank. Expire
 The threshold passes the proposal, and a later approval is refused. Councils and proposals are listed 20
 per page.
 
+**`tools/pqsign`** (12 Go tests): parsing, every field check, the deadline window, the standalone ID
+against the fixtures, **the bound key printed in full**, **`sign` refusing registry actions without the
+full SHA-256 of the key (a 16-hex prefix is refused) or the revoked ID**, **the registry cross-check** (a
+future nonce, another epoch, another key, a register at a non-zero nonce, a bind of an existing ID are
+refused), qeval parsing including `( string)`, the proof-of-work solver.
+
+**`relayer/`** (37 Go tests, `-race`): the previous allowlist, limit, queue, CORS and secrecy tests, and:
+**proof of work** (forged or foreign token, another key, another action, a nonce that does not solve it,
+expiry, a lower difficulty, replay, a full replay set; `Register` without one gets 428 before any budget
+or chain work); **the register sub-budget** (registrations refused once their share is spent, while posts go on); **budget
+persistence** (survives a restart, open reservations counted, a new day starts at zero, a corrupt file stops
+the start); **strict CORS defaults**; and the funder: **once per identity across a restart**, the state
+file holding the identity as `pending` when the deposit is sent, the daily and total caps (persisted), an
+inactive identity and a refused simulation not counted, an unknown outcome counted, a `pending` entry
+after a crash counted, `*` and a missing state file refused. The first proof-of-work nonce for a fixed token
+is pinned in Go and in the website's tests, so both solvers agree.
+
+**Website** (52 unit tests, 8 live, 1 preview; [web.md](docs/web.md)): the previous ones, and the registry
+cross-check against a node that returns a future nonce or another epoch (nothing is signed), the proof of
+work sent only with `Register` and solved after signing, re-verifying a post from data captured on the dev
+stack through `PostMessage` and `KeyAt` (refused when the key ID or text differs), the 13+6 abbreviation.
+Live: registrations show the bound key and solve the proof of work; the vault flow (funder once, then a
+withdrawal) runs against the real stack.
+
 **End to end** on gnodev ([record](docs/e2e-gnodev.md)): a standalone identity is registered, funded,
 used in the vault, rotated with two signatures, and used in the notary, the board, the council and the
 admin handover. Its owner never sends a transaction. On chain:
@@ -279,10 +340,14 @@ admin handover. Its owner never sends a transaction. On chain:
 - a deadline 28,900 blocks ahead is refused in a block, and by pqsign;
 - the board cooldown is enforced, and an expired deadline and an ephemeral `/e/` caller of `Authorize` are refused in blocks;
 - a non-member cannot propose; the owner proposes and tia approves, 2 of 3; sam never signs and the council stays unconfirmed;
-- `Init` by a non-deployer is refused in a block; the deployer's is accepted; an offer is cancelled; the old admin is refused after the handover.
+- `Init` by a non-deployer is refused in a block; the deployer's is accepted; an offer is cancelled; the old admin is refused after the handover;
+- **an admin offer is void after the offering admin rotates**: the offered identity's acceptance, signed before the rotation, is refused in a block;
+- **a post is re-verified after its author rotated**, from `PostMessage`, `KeyAt` and the signature in its transaction.
 
-The relayer e2e ([record](docs/relayer.md#end-to-end-run-gnodev)) sends `Register`, `Post`, `Attest`,
-`Withdraw`, `Propose` and `Approve` through the relayer's HTTP API.
+The relayer e2e ([record](docs/relayer.md#end-to-end-run-gnodev)) sends `Register` (refused without a
+proof of work, with one for another key, and on reuse), `Post`, `Attest`, `Withdraw`, `Propose` and
+`Approve` through the relayer's HTTP API, funds the vault through the demo funder (once; refused again,
+also after restarting the funder), and restarts the relayer to show the budget kept.
 
 What the tests do not cover:
 - `gno test` shares realm state between tests and cannot show a real state revert. "State unchanged after
@@ -297,43 +362,61 @@ What the tests do not cover:
   that a test can create also has another address.
 - `sanitize.TableCell` around the admin IDs in `r/pqconfig.Render` has no mutant: the IDs are checked
   active pqid IDs, which contain only `[a-z0-9]`, so escaping them changes nothing a test can see.
+- pqsign's call sites of the registry cross-check and of the confirmation prompt are not unit-tested (they
+  need gnokey and a terminal); the functions are, and the e2e runs go through them (with `-yes`). The
+  website's display of the bound key is checked by the live e2e only, not by a mutant.
 
 ## Measured numbers
 
 **`gno test`** (`gno test -v -run TestGas ./p/slhdsa`, round one): one SLH-DSA-SHA2-128s verification is
 about **38.9 M** gas (33-byte message) to 41.2 M (1,000 bytes, 255-byte context); 128f about **109.7 M**.
 
-**gnodev**, GAS USED reported by gnokey, one run at commit `2709afd`, Gno v1.8.1, 128s keys
+**gnodev**, GAS USED reported by gnokey, one run at commit `7bc29ea`, Gno v1.8.1, 128s keys
 ([record](docs/e2e-gnodev.md)):
 
 | transaction | gas used |
 |---|---|
-| `pqid.Bind` | 49,594,387 |
-| `pqid.Register` (submitted by a relayer) | 51,363,542 / 49,862,371 |
-| `pqid.Rotate` (two verifications) | 95,169,427 / 94,633,011 / 94,406,221 |
-| `pqvault.Deposit` | 6,679,113 / 6,699,983 |
-| `pqvault.Withdraw` | 55,539,164 / 56,675,208 / 55,907,772 |
-| `pqnotary.Attest` | 56,401,918 |
-| `pqboard.Post` | 53,561,829 / 53,803,902 / 56,530,632 |
-| `pqcouncil.NewCouncil` (3 members) | 8,051,497 |
-| `pqcouncil.Propose` / `Approve` | 56,455,452 / 57,595,656 |
-| `pqconfig.Init` | 5,619,057 |
-| `pqconfig.SetMessage` / `OfferAdmin` / `CancelOffer` / `OfferAdmin` / `AcceptAdmin` | 56,755,675 / 56,723,868 / 57,003,136 / 56,763,565 / 56,958,266 |
-| failed withdrawal, bad signature, in a block | 49,048,895 |
-| held post after rotating back, in a block | 48,969,802 |
-| deadline beyond the window, in a block (before verification) | 5,924,173 |
-| refused board post (cooldown, before verification; simulation) | 2,963,620 |
-| expired attestation, in a block | 5,690,152 |
-| `Authorize` from `maketx run` (ephemeral), in a block | 4,959,853 |
+| `pqid.Bind` | 51,571,886 |
+| `pqid.Register` (submitted by a relayer account) | 52,588,450 / 53,059,144 |
+| `pqid.Rotate` (two verifications) | 93,331,091 / 96,209,017 / 95,264,913 / 96,105,294 |
+| `pqvault.Deposit` | 7,892,982 / 7,687,619 |
+| `pqvault.Withdraw` | 56,736,859 / 58,114,145 / 55,916,341 |
+| `pqnotary.Attest` | 55,364,579 |
+| `pqboard.Post` | 56,691,362 / 55,885,245 / 55,934,340 |
+| `pqcouncil.NewCouncil` (3 members) | 8,242,977 |
+| `pqcouncil.Propose` / `Approve` | 55,999,473 / 57,416,466 |
+| `pqconfig.Init` | 6,240,378 |
+| `pqconfig.SetMessage` / `OfferAdmin` / `CancelOffer` / `OfferAdmin` / `AcceptAdmin` | 54,842,203 / 56,727,898 / 54,933,910 / 55,851,831 / 57,217,948 |
+| failed withdrawal, bad signature, in a block | 49,923,483 |
+| held post after rotating back, in a block | 49,525,118 |
+| acceptance of an offer whose admin rotated since, in a block (before verification) | 7,250,585 |
+| deadline beyond the window, in a block (before verification) | 6,159,787 |
+| refused board post (cooldown, before verification; simulation) | 2,973,500 |
+| expired attestation, in a block | 5,880,742 |
+| `Authorize` from `maketx run` (ephemeral), in a block | 5,256,788 |
 
-Through the relayer (one run, same commit): Register 49,214,629 / 50,352,821, Post 51,945,106 /
-55,881,575, Attest 53,981,074, Withdraw 56,490,764, Propose 58,344,764, Approve 56,021,556.
+Through the relayer (one run, same commit): Register 51,805,188 / 51,303,099, Post 53,153,379 /
+56,133,546, Attest 55,649,739, Withdraw 57,596,359, Propose 57,410,632, Approve 55,096,346; the demo
+funder's Deposit 7,598,292.
+
+**Storage.** A rotation now stores 3,194-3,453 B (760-814 B at `2709afd`): about 2.4-2.7 KB for the key
+history entry. Posts and attestations store three more integers each.
+
+**Gas growth** (`tools/gas-growth.sh`, fixed probe calls simulated as the realms fill,
+[record](docs/e2e-gnodev.md#gas-growth)): pqid's activity log was a slice rewritten on every call, adding up
+to 4.6 M by 30 calls; it is now a ring written in place. What is left is AVL depth: `Register` 54.1 M at 40
+identities, 56.7 M at 1,000 (about 0.5 M per doubling); `Post` 60.7 M at 10 posts, 66.9 M at 1,000 (about
+1 M per doubling, two trees).
+
+**Proof of work** for `Register` and the demo funder (21 bits): about 450,000 hashes a second in the
+website's worker (headless Chromium, Apple Silicon), 4.6 s expected on average; 18 measured searches took
+0.1 to 16.3 s (medians 1.9 and 2.6 s in two runs). Under 0.2 s with `pqsign pow`.
 
 Gas moves by a few million between keys and signatures, because WOTS+ chain lengths depend on the signed
 values. Signatures are `[]byte` arguments, which the keeper base64-decodes natively; decoding 7,856 bytes in
 Gno would cost about 52 M gas, more than the verification itself.
 
-**Deploy** (`tools/e2e/deploy-cost.sh`, `addpkg` on a plain `gnoland` node built from the v1.8.1 tag, fresh lazy genesis per column, packages at `2709afd`):
+**Deploy** (`tools/e2e/deploy-cost.sh`, `addpkg` on a plain `gnoland` node built from the v1.8.1 tag, fresh lazy genesis per column, packages at `2709afd`; not re-run this round, see Deploying):
 
 | package | gas, with test files | gas, without | storage delta |
 |---|---|---|---|
@@ -350,8 +433,8 @@ The extra gas with test files comes from parsing the signed fixtures; the stored
 
 ## Review history
 
-Two independent reviews have read the code; neither reported a finding above medium severity. Details
-and the test for each change are in [docs/design.md](docs/design.md#review-history).
+Three independent reviews have read the code. Details and the test for each change are in
+[docs/design.md](docs/design.md#review-history).
 
 - **First review** (after round one), low and medium findings. Changes: `Bind` refuses session keys;
   pqsign checks the payload it signs; Render does not echo paths; pqid v2 (deadlines, per-realm nonces,
@@ -361,6 +444,14 @@ and the test for each change are in [docs/design.md](docs/design.md#review-histo
   proposals need a member's signature and members show as unconfirmed until they sign; pqadmin names the
   role in every payload, checks identities are active, can cancel an offer, and pqconfig's first admin is
   set by its deployer; standalone IDs keep the full 256-bit hash.
+- **Third review** (after round three and the website), two confirmed issues. Changes: an admin offer is
+  bound to the offering admin's epoch and key, numbered and expiring, so an offer signed with a stolen key
+  dies when the owner rotates; pqsign prints the key a rotation binds and its `sign` needs the key's full
+  hash for registry actions; pqsign and the website cross-check nonce and epoch with the registry and use
+  short deadlines; longer abbreviations and full IDs where value or authority is at stake; proof of work,
+  a register budget and a persisted budget in the relayer; posts and attestations re-verifiable after
+  rotations (key history, `AuthorizedMessage`); pqid's activity log no longer grows each call's gas; a Go
+  demo funder.
 
 ## Limits and open risks
 
@@ -376,10 +467,11 @@ and the test for each change are in [docs/design.md](docs/design.md#review-histo
 - **Deadline window.** A signature can be prepared at most 28,800 blocks ahead. On a chain with blocks
   faster than 3 s that is less than a day; the constant is in `r/pqid/message.gno` and `tools/pqsign`.
 - **Coins sent to pqvault's address by a plain transfer** are credited to no one and cannot be withdrawn.
-- **Spam and sybils.** Standalone identities cost only gas (about 50 M per registration). The board's
-  10-block cooldown is per identity, so many identities post in parallel. Each post still costs its
-  submitter a full verification (about 54 M gas), and a public relayer should add its own policy: rate
-  limits per submitter, a minimum identity age, or a fee. Council creation is open to anyone (bounded to
+- **Spam and sybils.** Standalone identities cost only gas (about 52 M per registration) and, through the
+  relayer, a proof of work (seconds in a browser, much less in native code) out of a daily register budget.
+  That raises the cost; it does not stop a determined attacker, who can spend the register share each day.
+  The board's 10-block cooldown is per identity, so many identities post in parallel. Each post still costs
+  its submitter a full verification (about 55 M gas). Council creation is open to anyone (bounded to
   20 members and paginated); such a council shows as unconfirmed until its members sign. Proposals need a
   member's signature.
 - **Sequential nonces within a realm.** Two signatures prepared for the same realm must land in order. A
@@ -391,8 +483,17 @@ and the test for each change are in [docs/design.md](docs/design.md#review-histo
   can bind. Bind early, or use a standalone identity.
 - **`r/pqconfig` has no admin until its deployer calls `Init`.** The deployer's classical account key
   chooses the first admin, once; after that it has no power in the realm.
-- **Abbreviated IDs.** Tables show `pq13404a36...8e96`. Two IDs can share an abbreviation; the link
-  carries the full ID, and the identity page shows it.
+- **Abbreviated IDs.** Dense lists show `pq13404a36125...7d8e96` (13 + 6 characters). Someone can grind
+  keys until an abbreviation matches another's (64 bits of work), so balances, admins and council members
+  are always shown in full, and an abbreviation must never be compared; the link carries the full ID.
+- **A lying node.** pqsign and the website check every field of the bytes to sign and cross-check nonce,
+  epoch and key with the registry, but on the same node. A node that lies consistently can still obtain a
+  signature with a wrong nonce; it is useless or only usable until the deadline (100 blocks in pqsign, 40
+  on the website). Use a node you trust, or keep deadlines short.
+- **Key history** costs about 2.5 KB of storage per rotation, kept for good, so signatures from any epoch
+  stay re-verifiable.
+- **Admin offers expire** after 28,800 blocks and die with a rotation or revocation of the offering admin;
+  the admin must offer again.
 - **Static Render gas text**: the pqid Render page quotes measured figures; they are not live.
 - **Untested on a public network.** Interrealm behaviour was checked with `gno test`, gnodev and a plain
   local gnoland node (v1.8.1), not a live testnet.
