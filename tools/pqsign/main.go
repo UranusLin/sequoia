@@ -202,7 +202,8 @@ func cmdAction(cmd string, args []string) error {
 	}
 
 	var (
-		query    string // qeval expression returning the message
+		want     expected // what the payload must carry
+		query    string   // qeval expression returning the message
 		pkg, fn  string
 		callArgs []string // arguments before the signature
 		action   = cmd
@@ -211,6 +212,7 @@ func cmdAction(cmd string, args []string) error {
 	switch cmd {
 	case "bind":
 		pkB64 := b64.EncodeToString(k.pk)
+		want = expected{param: k.param, pk: k.pk}
 		query = call(n.pqid, "DigestBind", *addr, k.param, pkB64)
 		pkg, fn, callArgs = n.pqid, "Bind", []string{k.param, pkB64}
 	case "rotate":
@@ -219,6 +221,7 @@ func cmdAction(cmd string, args []string) error {
 			return fmt.Errorf("-new: %v", err)
 		}
 		pkB64 := b64.EncodeToString(nk.pk)
+		want = expected{param: nk.param, pk: nk.pk}
 		query = call(n.pqid, "DigestRotate", *addr, nk.param, pkB64)
 		pkg, fn, callArgs = n.pqid, "Rotate", []string{*addr, nk.param, pkB64}
 	case "revoke":
@@ -226,6 +229,7 @@ func cmdAction(cmd string, args []string) error {
 		pkg, fn, callArgs = n.pqid, "Revoke", []string{*addr}
 	case "withdraw":
 		amt := strconv.FormatInt(*amount, 10)
+		want = expected{to: *to, amount: amt}
 		query = fmt.Sprintf("%s.DigestWithdraw(%q, %q, %s)", n.vault, *owner, *to, amt)
 		pkg, fn, callArgs = n.vault, "Withdraw", []string{*owner, *to, amt}
 		action, subject = "authorize", *owner
@@ -255,6 +259,9 @@ func cmdAction(cmd string, args []string) error {
 	}
 	if cmd == "withdraw" && m.caller != n.vault {
 		return fmt.Errorf("refusing to sign: withdraw message names caller realm %q, want %q", m.caller, n.vault)
+	}
+	if err := checkPayload(cmd, m.payload, want); err != nil {
+		return err
 	}
 
 	sig, err := k.sign(msg)
@@ -351,6 +358,43 @@ func parseMessage(b []byte) (message, error) {
 	m.chainID, m.realm, m.action, m.caller, m.addr = string(fields[0]), string(fields[1]), string(fields[2]), string(fields[3]), string(fields[4])
 	m.payload = p
 	return m, nil
+}
+
+// expected is what the payload of a message must carry for a command.
+type expected struct {
+	param      string // bind, rotate: parameter set of the key being bound
+	pk         []byte // bind, rotate: that key
+	to, amount string // withdraw
+}
+
+// checkPayload refuses a message whose payload does not carry what the
+// command asked for, so a wrong or hostile node cannot get a signature for
+// another key, recipient or amount. For bind and rotate the payload is
+// lp(parameter set) || public key; for withdraw it is pqvault's
+// "withdraw|<to>|<amount>ugnot".
+func checkPayload(cmd string, payload []byte, want expected) error {
+	switch cmd {
+	case "bind", "rotate":
+		var b bytes.Buffer
+		var l [4]byte
+		binary.BigEndian.PutUint32(l[:], uint32(len(want.param)))
+		b.Write(l[:])
+		b.WriteString(want.param)
+		b.Write(want.pk)
+		if !bytes.Equal(payload, b.Bytes()) {
+			return errors.New("refusing to sign: payload does not carry the expected parameter set and public key")
+		}
+	case "withdraw":
+		p := string(payload)
+		if !strings.Contains(p, "|"+want.to+"|") || !strings.HasSuffix(p, "|"+want.amount+"ugnot") {
+			return fmt.Errorf("refusing to sign: payload %q does not name recipient %s and amount %s", p, want.to, want.amount)
+		}
+	case "revoke":
+		if len(payload) != 0 {
+			return errors.New("refusing to sign: revoke payload is not empty")
+		}
+	}
+	return nil
 }
 
 func (m message) describe() string {

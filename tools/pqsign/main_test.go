@@ -38,3 +38,31 @@ func TestShellJoin(t *testing.T) {
 		t.Fatal("call does not quote")
 	}
 }
+
+func TestCheckPayload(t *testing.T) {
+	pk := []byte{1, 2, 3}
+	good := append([]byte("\x00\x00\x00\x11SLH-DSA-SHA2-128s"), pk...)
+	want := expected{param: "SLH-DSA-SHA2-128s", pk: pk}
+	if err := checkPayload("rotate", good, want); err != nil {
+		t.Fatal(err)
+	}
+	other := append([]byte("\x00\x00\x00\x11SLH-DSA-SHA2-128s"), 9, 9, 9)
+	if checkPayload("rotate", other, want) == nil || checkPayload("bind", other, want) == nil {
+		t.Error("accepted a payload for another key")
+	}
+	if checkPayload("bind", append([]byte("\x00\x00\x00\x11SLH-DSA-SHA2-128f"), pk...), want) == nil {
+		t.Error("accepted a payload for another parameter set")
+	}
+	w := expected{to: "g1bob", amount: "100"}
+	if err := checkPayload("withdraw", []byte("withdraw|g1bob|100ugnot"), w); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"withdraw|g1eve|100ugnot", "withdraw|g1bob|1000ugnot", "withdraw|g1bob|100uatom"} {
+		if checkPayload("withdraw", []byte(bad), w) == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	if checkPayload("revoke", []byte("x"), expected{}) == nil {
+		t.Error("accepted a non-empty revoke payload")
+	}
+}
