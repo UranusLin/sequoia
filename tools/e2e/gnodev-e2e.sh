@@ -17,8 +17,9 @@ KH=$S/gnokey      # keybase gnodev premines (owner, relayer)
 RH=$S/recipient   # recipient keybase, NOT given to gnodev, so it starts at 0
 RPC=127.0.0.1:36657
 PW=e2e-throwaway
-NS=gno.land/r/slhgno
-PQID=$NS/pqid VAULT=$NS/pqvault NOTARY=$NS/pqnotary BOARD=$NS/pqboard CONFIG=$NS/pqconfig COUNCIL=$NS/pqcouncil
+# Full paths, so tools/rename-ns.sh rewrites them.
+PQID=gno.land/r/slhgno/pqid VAULT=gno.land/r/slhgno/pqvault NOTARY=gno.land/r/slhgno/pqnotary
+BOARD=gno.land/r/slhgno/pqboard CONFIG=gno.land/r/slhgno/pqconfig COUNCIL=gno.land/r/slhgno/pqcouncil
 export PATH=$HOME/.gno/bin:$PATH GNOROOT=${GNOROOT:-$HOME/.gno/src}
 
 rm -rf "$S" && mkdir -p "$S"
@@ -50,7 +51,7 @@ for _ in $(seq 1 120); do grep -q "node is ready" "$S/gnodev.log" && break; slee
 grep -q "node is ready" "$S/gnodev.log" || { cat "$S/gnodev.log"; exit 1; }
 # gnodev resolves module paths across the whole workspace; make sure it
 # loaded this run's pqconfig, not another copy under .scratch.
-gnokey query vm/qeval -remote "$RPC" -data "$NS/pqconfig.Admin()" | grep -q "\"$OWNER\"" ||
+gnokey query vm/qeval -remote "$RPC" -data "$CONFIG.Admin()" | grep -q "\"$OWNER\"" ||
 	{ echo "gnodev loaded another copy of pqconfig; remove stale copies under .scratch" >&2; exit 1; }
 
 PQSIGN=("$S/pqsign")
@@ -144,6 +145,14 @@ qeval "$PQID.RealmNonceOf(\"$OWNER\", \"$BOARD\")"
 echo "$PW" | run eval "$POST_CMD"
 qeval "$PQID.RealmNonceOf(\"$OWNER\", \"$BOARD\")"
 
+step "13a. tia signs a notary attestation with a deadline 2 blocks ahead, held back until step 15"
+H=$(curl -s "http://$RPC/status" | sed -n 's/.*"latest_block_height": *"\([0-9]*\)".*/\1/p')
+LATE_CMD=$("${PQSIGN[@]}" call -key "$S/t1.key" -id "$TIA" -realm "$NOTARY" -func Attest \
+	-digest "DigestAttest(\"{id}\", \"$HASH\", \"late\", {deadline})" -payload "attest|$HASH|late" \
+	-args '{id}' -args "$HASH" -args late -args '{deadline}' -deadline $((H + 2)) \
+	-from relayer -remote "$RPC" -chainid dev -home "$KH" -insecure-password-stdin -simulate skip 2>/dev/null)
+echo "height $H, deadline $((H + 2)); signed, command held back"
+
 step "13. council: owner, sam, tia; 2 of 3"
 echo "$PW" | run gnokey maketx call -pkgpath "$COUNCIL" -func NewCouncil -args "$OWNER,$SAM,$TIA" -args 2 \
 	-gas-fee 1000000ugnot -gas-wanted 50000000 "${NET[@]}" relayer
@@ -183,11 +192,22 @@ echo "$PW" | run gnokey maketx call -pkgpath "$CONFIG" -func SetMessage -args 'o
 	-gas-fee 1000000ugnot -gas-wanted 300000000 -simulate skip "${NET[@]}" relayer
 qeval "$CONFIG.Message()"
 
-step "15. an expired deadline is refused"
-H=$(curl -s "http://$RPC/status" | sed -n 's/.*"latest_block_height": *"\([0-9]*\)".*/\1/p')
-echo "height $H; signing with deadline $((H - 1))"
-echo "$PW" | run "${PQSIGN[@]}" withdraw -key "$S/s2.key" -id "$SAM" -to "$RCPT" -amount 1 -deadline $((H - 1)) \
-	-from relayer "${NET[@]}"
+step "15. tia's attestation from step 13a, now past its deadline, is refused in a block"
+echo "height now $(curl -s "http://$RPC/status" | sed -n 's/.*"latest_block_height": *"\([0-9]*\)".*/\1/p')"
+qeval "$PQID.RealmNonceOf(\"$TIA\", \"$NOTARY\")"
+echo "$PW" | run eval "$LATE_CMD"
+
+step "15b. Authorize from an ephemeral realm (gnokey maketx run) is refused before any signature check"
+cat >"$S/run.gno" <<RUN
+package main
+
+import "$PQID"
+
+func main(cur realm) {
+	pqid.Authorize(cross(cur), "$SAM", 1000000, "x", make([]byte, 7856))
+}
+RUN
+echo "$PW" | run gnokey maketx run -gas-fee 1000000ugnot -gas-wanted 100000000 -simulate skip "${NET[@]}" relayer "$S/run.gno"
 
 step "16. Render pages"
 run gnokey query vm/qrender -remote "$RPC" -data "$PQID:$SAM"

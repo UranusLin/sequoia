@@ -23,6 +23,10 @@
 //	"admin|" + action          by the admin, for Authorize
 //	"admin-offer|" + newID     by the admin, for Offer
 //	"admin-accept|" + fromID   by the offered identity, for Accept
+//
+// The payloads name no role. A realm that keeps two Admin values with the
+// same identity must make their actions distinct itself; an offer or accept
+// signed for one would also be valid for the other at the same nonce.
 package pqadmin
 
 // AuthorizeFunc is pqid.Authorize bound to the calling realm.
