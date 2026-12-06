@@ -1,15 +1,18 @@
 # tools/deploy.sh estimates: gas used and storage delta (bytes) per step, measured
-# on a local plain gnoland node (permissionless policy), sources without tests.
-# PROVISIONAL (generous) until the local measurement is recorded.
+# by tools/deploy.sh itself on a local plain gnoland node (Gno v1.8.1, permissionless
+# policy, 1 ugnot per 1000 gas, 100 ugnot per byte), sources without tests, at
+# commit 91eb745 (deployments/sequoia-local.json). The script adds its margins
+# (gas x1.3, deposit cap x1.5) and, for an inert chain, the 1,250 gas per source
+# byte that parking costs at add time.
 # key	gasUsed	storageBytes
-p/slhdsa	31000000	25000
-p/pqadmin	15000000	5000
-r/pqid	70000000	120000
-r/pqvault	60000000	120000
-r/pqnotary	60000000	120000
-r/pqboard	60000000	120000
-r/pqconfig	60000000	120000
-r/pqcouncil	60000000	120000
-call:register	60000000	10000
-call:init	30000000	10000
-call:council	30000000	10000
+p/slhdsa	30796901	24294
+p/pqadmin	14634112	4783
+r/pqid	64566457	107623
+r/pqvault	28064722	67530
+r/pqnotary	20720871	18518
+r/pqboard	18613567	14452
+r/pqconfig	20953960	21061
+r/pqcouncil	31709673	32693
+call:register	52239701	4804
+call:init	6189647	1052
+call:council	7444074	4149
