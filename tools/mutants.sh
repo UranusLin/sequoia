@@ -83,7 +83,7 @@ mutant $A 's/\+ a.role \+/+ "config" +/g' ./r/pqconfig "pqadmin: role not signed
 mutant $A 's/if !isActive\(newID\) \{/if false {/' ./r/pqconfig "pqadmin: offer to an inactive identity"
 mutant $A 's/if !isActive\(id\) \{/if false {/' ./r/pqconfig "pqadmin: first admin not an active identity"
 mutant $A 's/\tauth\(a.id, deadline, a.CancelPayload\(a.pending\), sig\)\n//' ./r/pqconfig "pqadmin: cancel without the admin's signature"
-mutant $A 's/if !\(c >= .a. \&\& c <= .z. \|\| c >= .0. \&\& c <= .9. \|\| c == .-.\) \{/if false {/' ./p/pqadmin "pqadmin: role may contain | (role and action fields could shift)"
+mutant $A 's/if !\(c >= .a. \&\& c <= .z. \|\| c >= .0. \&\& c <= .9. \|\| c == .-.\) \{/if c == 0 {/' ./p/pqadmin "pqadmin: role may contain | (role and action fields could shift)"
 mutant $Q 's/ \|\| caller.Address\(\) != deployer \{/ {/' ./r/pqconfig "pqconfig: Init by an account other than the deployer"
 mutant $Q 's/if admin != nil \{\n\t\tpanic\("pqconfig: already initialised"\)/if false {\n\t\tpanic("pqconfig: already initialised")/' ./r/pqconfig "pqconfig: Init twice"
 mutant $Q 's/cell\(message\)/message/' ./r/pqconfig "pqconfig: message rendered raw"
