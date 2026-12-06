@@ -141,7 +141,9 @@ mutant $Q 's/cell\(message\)/message/' ./r/pqconfig "pqconfig: message rendered 
 mutant $Q 's/strings.IndexFunc\(msg, isControl\) >= 0/false/' ./r/pqconfig "pqconfig: control characters in the message"
 
 S=tools/pqsign/main.go
-gomutant $S 's/if !registryActions\[m.action\] \{\n\t\treturn nil/if true {\n\t\treturn nil/' tools/pqsign "pqsign: sign accepts a registry action without an expected key"
+gomutant $S 's/case m.action == "authorize":\n\t\treturn nil/case registryActions[m.action] || m.action == "authorize":\n\t\treturn nil/' tools/pqsign "pqsign: sign accepts a registry action without an expected key"
+gomutant $S 's/case !registryActions\[m.action\]:\n\t\treturn fmt.Errorf\("refusing to sign: unknown action/case false:\n\t\treturn fmt.Errorf("refusing to sign: unknown action/' tools/pqsign "pqsign: an unknown action is not refused (deny-list)"
+gomutant $S 's/if bits < 1 \|\| bits > maxPowBits \{/if bits < 1 {/' tools/pqsign "pqsign: pow hashes a 255-bit challenge forever"
 gomutant $S 's/if len\(expectNew\) != 64 \{/if false {/; s/!strings.EqualFold\(expectNew, got\)/!strings.HasPrefix(got, strings.ToLower(expectNew))/' tools/pqsign "pqsign: a short key-ID prefix is enough to sign a rotation"
 gomutant $S 's/verb, param, b64.EncodeToString\(pk\), h, h\[:8\]\)/verb, param, "", h[:0], h[:8])/' tools/pqsign "pqsign: the key being bound is not shown"
 gomutant $S 's/if m.nonce != nonce \{/if false \&\& m.nonce != nonce {/' tools/pqsign "pqsign: nonce taken from the node unchecked"
@@ -157,10 +159,18 @@ gomutant $S 's/if !registryActions\[action\] \|\| yes \{/if true {/' tools/pqsig
 G=relayer/internal/guard/pow.go R=relayer/server.go F=relayer/cmd/funder/main.go
 gomutant $G 's/if !hmac.Equal\(token\[macStart:\], p.mac\(token\[:macStart\]\)\) \{/if false {/' relayer "pow: forged or foreign challenge accepted"
 gomutant $G 's/if !hmac.Equal\(token\[11:43\], h\[:\]\) \{/if false \&\& !hmac.Equal(token[11:43], h[:]) {/' relayer "pow: challenge not bound to the public key"
-gomutant $G 's/if _, seen := p.used\[id\]; seen \{/if _, seen := p.used[id]; false \&\& seen {/' relayer "pow: challenge reusable"
-gomutant $G 's/if now > exp \{/if false \&\& now > exp {/' relayer "pow: expired challenge accepted"
+gomutant $G 's/if u, seen := p.used\[id\]; seen \{\n\t\tif !u.free \{/if u, seen := p.used[id]; seen {\n\t\tif false {/; s/seen \&\& !u.free \{/false \&\& seen {/' relayer "pow: challenge reusable"
+gomutant $G 's/if p.now\(\).Unix\(\) > tokenExpiry\(token\) \{/if false {/' relayer "pow: expired challenge accepted"
+gomutant $G 's/ok \&\& !u.free \&\& !u.refunded \{/ok \&\& !u.free {/' relayer "pow: a solution refunded more than once"
 gomutant $G 's/if int\(token\[2\]\) < p.difficulty \{/if false {/' relayer "pow: easier challenge accepted"
-gomutant $R 's/if err := s.checkPoW\(c, req.PoW\); err != nil \{/if err := s.checkPoW(c, req.PoW); false \&\& err != nil {/' relayer "relayer: Register without proof of work"
+gomutant $R 's/tok, err := s.checkPoW\(c, req.PoW\)\n\tif err != nil \{/tok, err := s.checkPoW(c, req.PoW)\n\tif false \&\& err != nil {/' relayer "relayer: Register without proof of work"
+gomutant $R 's/if err := s.pow.Check\(guard.ActionRegister,/if err := s.pow.Verify(guard.ActionRegister,/; s/if tok != nil \{\n\t\tif err := s.pow.Consume\(tok\)/if false {\n\t\tif err := s.pow.Consume(tok)/' relayer "relayer: the proof of work is spent before the budget is reserved"
+gomutant $R 's/\t\t\ts.pow.Release\(tok\) \/\/ nothing was broadcast/\t\t\t_ = tok \/\/ nothing was broadcast/' relayer "relayer: a call never broadcast keeps its solution spent"
+gomutant $R 's/if ok, wait := s.limiter.AllowKey\(key\); !ok \{\n\t\tlg.Info\("relay refused", "reason", "rate limit"\)/if ok, wait := s.limiter.Allow(key); !ok {\n\t\tlg.Info("relay refused", "reason", "rate limit")/' relayer "relayer: the global bucket spent before the cheap checks"
+gomutant relayer/internal/guard/limits.go 's/for l.lru.Len\(\) >= l.maxKeys \{/for false \&\& l.lru.Len() >= l.maxKeys {/' relayer "limiter: the client table grows without bound"
+gomutant relayer/internal/guard/http.go 's/p, _ := a.Prefix\(64\)/p, _ := a.Prefix(128)/' relayer "limiter: IPv6 clients keyed per address, not per /64"
+gomutant relayer/internal/guard/http.go 's/if err != nil \|\| len\(trusted\) == 0 \|\| !trusted.contains\(peer\) \{/if err != nil || len(trusted) == 0 {/' relayer "client IP: X-Forwarded-For believed from any peer"
+gomutant relayer/internal/gnochain/gnochain.go 's/fmt.Errorf\("simulation: %v \(%w\)", err, ErrNotBroadcast\)/fmt.Errorf("simulation: %v", err)/' relayer "gnochain: a failed simulation RPC reads as an unknown outcome"
 gomutant $R 's/s.budget.Reserve\(c.Class, /s.budget.Reserve("", /' relayer "relayer: registrations not held to their own budget"
 gomutant relayer/internal/guard/limits.go 's/if f.Day == b.day \{/if false \&\& f.Day == b.day {/' relayer "relayer: budget reset by a restart"
 gomutant relayer/config.go 's/e.list\("RELAYER_ALLOWED_ORIGINS", ""\)/e.list("RELAYER_ALLOWED_ORIGINS", "http:\/\/localhost:5173")/' relayer "relayer: a browser origin allowed by default"
@@ -168,6 +178,9 @@ gomutant $F 's/if err := l.saveLocked\(\); err != nil \{\n\t\tdelete/if err := e
 gomutant $F 's/if _, ok := l.st.Funded\[id\]; ok \{/if _, ok := l.st.Funded[id]; false \&\& ok {/; s/if f, ok := s.ledger.Get\(req.ID\); ok \{/if f, ok := s.ledger.Get(req.ID); false \&\& ok {/' relayer "funder: an identity funded twice"
 gomutant $F 's/if l.st.Today >= maxPerDay \{/if false {/' relayer "funder: no daily cap"
 gomutant $F 's/if f.Status == "pending" \{/if false \&\& f.Status == "pending" {/' relayer "funder: a deposit pending at a crash can be paid again"
+gomutant $F 's/if f.day\(\) == l.st.Day \&\& l.st.Today > 0 \{/if l.st.Today > 0 {/' relayer "funder: a release after midnight lowers the new day's count"
+gomutant $F 's/case o.Err != nil \&\& errors.Is\(o.Err, gnochain.ErrNotBroadcast\):/case false:/' relayer "funder: a deposit never broadcast stays reserved for good"
+gomutant $F 's/if err := s.pow.Check\(guard.ActionFund,/if err := s.pow.Verify(guard.ActionFund,/; s/if err := s.pow.Consume\(tok\); err != nil \{\n\t\t_ = s.ledger.Release/if err := error(nil); err != nil {\n\t\t_ = s.ledger.Release/' relayer "funder: the proof of work is spent before the caps are checked"
 gomutant $F 's/err != nil \|\| st != "active" \{/err != nil || false \&\& st != "active" {/' relayer "funder: inactive identity funded"
 
 W=web/src/flows/signedCall.ts
@@ -176,6 +189,9 @@ tsmutant $W 's/if \(m.nonce !== nonce\)\n(\s*)bad.push/if (m.nonce !== nonce \&\
 tsmutant $W 's/if \(m.epoch !== epoch\) bad.push/if (m.epoch !== epoch \&\& false) bad.push/' src/flows/signedCall.test.ts "web: epoch taken from the node unchecked"
 tsmutant $W 's/if \(st !== .none.\) bad.push/if (st !== "none" \&\& false) bad.push/' src/flows/signedCall.test.ts "web: register signed for an existing identity"
 tsmutant web/src/flows/reverify.ts 's/if \(keyId\(pk\) !== row.key\) bad.push/if (keyId(pk) !== row.key \&\& false) bad.push/' src/flows/reverify.test.ts "web: re-verify accepts a key the post does not name"
+tsmutant web/src/lib/pow.ts 's/bits < 1 \|\| bits > MAX_POW_BITS\)/bits < 1)/' src/lib/pow.test.ts "web: a 255-bit challenge is hashed"
+tsmutant $W 's/if \(!pow \&\& spec.powSubject \&\& client.powChallenge\) \{/if (false) {/; s/  onStep\(.sign., message\);\n  const sig = await signer.sign\(messageBytes\);/  onStep("sign", message);\n  const sig = await signer.sign(messageBytes);\n  if (!pow \&\& spec.powSubject \&\& client.powChallenge) pow = await solveChallenge(client, spec.powSubject, () => {}, powSolver);/' src/flows/signedCall.test.ts "web: proof of work after signing (eats the deadline)"
+tsmutant web/build/csp.ts 's/if \(o \&\& !out.includes\(o\)\) out.push\(o\);/out.push("*");/' build/csp.test.ts "web: CSP connect-src allows any origin"
 tsmutant web/src/lib/ids.ts 's/id.slice\(0, 13\)\}...\$\{id.slice\(-6\)\}/id.slice(0, 10)}...\${id.slice(-4)}/' src/lib/message.test.ts "web: short (7+4 hex) ID abbreviation"
 
 rm -f "$OUT"
