@@ -29,6 +29,25 @@ mutant() {
 	git checkout -q -- "$1"
 }
 
+# gomutant FILE PERL-EXPR MODULE-DIR LABEL: the same, with `go test` in a Go module.
+gomutant() {
+	if ! git diff --quiet -- "$1"; then echo "dirty: $1" >&2; exit 2; fi
+	perl -0pi -e "$2" "$1"
+	if git diff --quiet -- "$1"; then
+		echo "NOT APPLIED  $4"; bad=1; return
+	fi
+	if (cd "$3" && go test -count=1 -run "^$" ./... >"$OUT" 2>&1); then
+		if (cd "$3" && go test -count=1 ./... >"$OUT" 2>&1); then
+			echo "SURVIVED     $4"; bad=1
+		else
+			echo "killed       $4"
+		fi
+	else
+		echo "BUILD ERROR  $4"; bad=1
+	fi
+	git checkout -q -- "$1"
+}
+
 P=r/pqid/pqid.gno M=r/pqid/message.gno
 mutant $M 's/deadline < h \{/false \&\& deadline < h {/' ./r/pqid "pqid: expired deadline accepted"
 mutant $M 's/b = appendU64\(b, uint64\(deadline\)\)\n//' ./r/pqid "pqid: deadline not signed"
@@ -36,7 +55,7 @@ mutant $M 's/len\(id\) != len\(standalonePrefix\)\+standaloneHexLen/len(id) < le
 mutant $M 's/return standalonePrefix \+ hex.EncodeToString\(h\[:\]\)/return standalonePrefix + hex.EncodeToString(h[:20])/' ./r/pqid "pqid: standalone ID truncated to 160 bits"
 mutant $M 's/if deadline-h > MaxDeadlineWindow \{/if false \&\& deadline-h > MaxDeadlineWindow {/' ./r/pqid "pqid: deadline beyond the window accepted"
 mutant $M 's/if deadline-h > MaxDeadlineWindow \{/if deadline-h >= MaxDeadlineWindow {/' ./r/pqid "pqid: deadline at the window bound refused"
-mutant $P 's/nonce := realmNonce\(rec, callerPath\)/nonce := realmNonce(rec, "")/; s/rec.realms.Set\(callerPath, nonce\+1\)/rec.realms.Set("", nonce+1)/' ./r/pqid "pqid: one nonce shared by all realms"
+mutant $P 's/nonce = realmNonce\(rec, callerPath\)/nonce = realmNonce(rec, "")/; s/rec.realms.Set\(callerPath, nonce\+1\)/rec.realms.Set("", nonce+1)/' ./r/pqid "pqid: one nonce shared by all realms"
 mutant $P 's/rec.realms.Set\(callerPath, nonce\+1\)/_ = nonce/' ./r/pqid "pqid: Authorize nonce not consumed (replay)"
 mutant $P 's/encodeMessage\(ActionAuthorize, callerPath,/encodeMessage(ActionAuthorize, "",/' ./r/pqid "pqid: caller realm not signed"
 mutant $P 's/if !caller.IsCode\(\) \|\| caller.IsEphemeral\(\) \{/if false {/' ./r/pqid "pqid: Authorize callable by users"
@@ -51,12 +70,19 @@ mutant $P 's/encodeMessage\(ActionRotateNew, "", id, rec.epoch, curKey,/encodeMe
 mutant $P 's/if v.revoked \{/if false \&\& v.revoked {/; s/panic\("pqid: " \+ id \+ " already has a key; use Rotate"\)/if !v.revoked { panic("pqid: " + id + " already has a key; use Rotate") }/' ./r/pqid "pqid: revoked ID can be created again"
 mutant $P 's/if !caller.IsUserCall\(\) \{\n\t\tpanic\("pqid: Bind/if false {\n\t\tpanic("pqid: Bind/' ./r/pqid "pqid: Bind from a realm"
 
+mutant $P 's/rec.keys.Set\(epochKey\(rec.epoch\), \&pastKey\{paramSet: rec.paramSet, pk: rec.pk,/rec.keys.Set(epochKey(rec.epoch), \&pastKey{paramSet: newParamSet, pk: newPk,/' ./r/pqid "pqid: key history records the new key, not the replaced one"
+mutant $P 's/return nonce, rec.epoch, keyID/return nonce, 0, keyID/' ./r/pqid "pqid: Authorize reports the wrong epoch"
+mutant $M 's/return id\[:13\] \+ "..." \+ id\[len\(id\)-6:\]/return id[:10] + "..." + id[len(id)-4:]/' ./r/pqid "pqid: short (7+4 hex) ID abbreviation"
 V=r/pqvault/pqvault.gno
 mutant $V 's/if to == selfAddr \{/if false \&\& to == selfAddr {/' ./r/pqvault "pqvault: withdraw to the vault itself"
 mutant $V 's/if !pqid.IsActive\(id\) \{/if false \&\& !pqid.IsActive(id) {/' ./r/pqvault "pqvault: deposit to an inactive identity"
 mutant $V 's/if amount > bal \{/if false \&\& amount > bal {/' ./r/pqvault "pqvault: withdraw more than the balance"
 
+mutant r/pqvault/render.gno 's/"\| \[" \+ it.Key \+ "\]\(" \+ webPath\(it.Key\)/"| [" + pqid.ShortID(it.Key) + "](" + webPath(it.Key)/' ./r/pqvault "pqvault: abbreviated ID next to a balance"
+mutant r/pqvault/render.gno 's/" \| \[" \+ e.id \+ "\]\(" \+ webPath\(e.id\)/" | [" + pqid.ShortID(e.id) + "](" + webPath(e.id)/' ./r/pqvault "pqvault: abbreviated ID in the withdrawal history"
 mutant r/pqnotary/pqnotary.gno 's/return "attest\|" \+ docHash \+ "\|" \+ note/return "attest|" + docHash + "|" + note[:0]/' ./r/pqnotary "pqnotary: note not signed"
+mutant r/pqnotary/pqnotary.gno 's/nonce: nonce, epoch: epoch, deadline: deadline\}/nonce: nonce * 0, epoch: epoch, deadline: deadline}/' ./r/pqnotary "pqnotary: signed nonce not stored (cannot re-verify)"
+mutant r/pqboard/pqboard.gno 's/nonce: nonce, epoch: epoch, deadline: deadline\}/nonce: nonce * 0, epoch: epoch, deadline: deadline}/' ./r/pqboard "pqboard: signed nonce not stored (cannot re-verify)"
 mutant r/pqboard/pqboard.gno 's/if next := NextPostAt\(id\); h < next \{/if next := NextPostAt(id); false \&\& h < next {/' ./r/pqboard "pqboard: no cooldown"
 mutant r/pqboard/render.gno 's/sanitize.TableCell\(p.text\)/sanitize.TableCell("")+p.text/' ./r/pqboard "pqboard: text rendered raw"
 
@@ -66,28 +92,46 @@ mutant $C 's/"approve\|" \+ strconv.Itoa\(c\) \+ "\|" \+ strconv.Itoa\(p\)/"appr
 mutant $C 's/if pr.approvals.Has\(id\) \{/if false \&\& pr.approvals.Has(id) {/' ./r/pqcouncil "pqcouncil: duplicate approval reaches pqid"
 mutant $C 's/if !contains\(cl.members, id\) \{/if false {/' ./r/pqcouncil "pqcouncil: non-member approval"
 mutant $C 's/if contains\(ids\[:i\], id\) \{/if false \&\& contains(ids[:i], id) {/' ./r/pqcouncil "pqcouncil: duplicate council member"
-mutant $C 's/\t_, key := pqid.Authorize\(cross\(cur\), id, deadline, payload, sig\)/\t_, key := payload, "unsigned"/' ./r/pqcouncil "pqcouncil: proposal without the member's signature"
-mutant $C 's/if !contains\(cl.members, id\) \{\n\t\tpanic\("pqcouncil: " \+ quote\(id\) \+ " is not a member of council " \+ strconv.Itoa\(c\)\)\n\t\}\n\t_, key := pqid.Authorize\(cross\(cur\), id, deadline, payload/if false {\n\t}\n\t_, key := pqid.Authorize(cross(cur), id, deadline, payload/' ./r/pqcouncil "pqcouncil: non-member proposal"
+mutant $C 's/\t_, _, key := pqid.Authorize\(cross\(cur\), id, deadline, payload, sig\)/\t_, _, key := payload, 0, "unsigned"/' ./r/pqcouncil "pqcouncil: proposal without the member's signature"
+mutant $C 's/if !contains\(cl.members, id\) \{\n\t\tpanic\("pqcouncil: " \+ quote\(id\) \+ " is not a member of council " \+ strconv.Itoa\(c\)\)\n\t\}\n\t_, _, key := pqid.Authorize\(cross\(cur\), id, deadline, payload/if false {\n\t}\n\t_, _, key := pqid.Authorize(cross(cur), id, deadline, payload/' ./r/pqcouncil "pqcouncil: non-member proposal"
 mutant $C 's/return "propose\|" \+ strconv.Itoa\(c\) \+ "\|" \+ text/return "propose|0|" + text/' ./r/pqcouncil "pqcouncil: council number not in the proposal signature"
 mutant $C 's/\tpr.approvals.Set\(id, key\)\n\tif !cl.confirmed/\tif pr.n >= 0 \&\& id != pr.proposer { pr.approvals.Set(id, key) }\n\tif !cl.confirmed/' ./r/pqcouncil "pqcouncil: proposing does not count as approval"
 mutant r/pqcouncil/render.gno 's/if cl.confirmed.Size\(\) == len\(cl.members\) \{/if true {/' ./r/pqcouncil "pqcouncil: council shown confirmed before its members sign"
 mutant r/pqcouncil/render.gno 's/if h, ok := cl.confirmed.Get\(m\).\(int64\); ok \{/if h, ok := int64(0), true; ok {/' ./r/pqcouncil "pqcouncil: listed member shown as confirmed"
+mutant r/pqcouncil/render.gno 's/return "\[" \+ id \+ "\]\(" \+ gnoweb/return "[" + pqid.ShortID(id) + "](" + gnoweb/' ./r/pqcouncil "pqcouncil: abbreviated member ID"
 mutant $C 's/if len\(members\) > maxMembersArg \{/if false \&\& len(members) > maxMembersArg {/' ./r/pqcouncil "pqcouncil: unbounded members argument"
 mutant r/pqcouncil/render.gno 's/sanitize.TableCell\(pr.text\)/pr.text/' ./r/pqcouncil "pqcouncil: proposal text rendered raw"
 
 A=p/pqadmin/pqadmin.gno Q=r/pqconfig/pqconfig.gno
-mutant $A 's/auth\(a.pending, deadline, a.AcceptPayload/auth(a.id, deadline, a.AcceptPayload/' ./r/pqconfig "pqadmin: accept signed by the old admin"
-mutant $A 's/\tauth\(a.id, deadline, a.OfferPayload\(newID\), sig\)\n//' ./r/pqconfig "pqadmin: offer without a signature"
-mutant $A 's/a.AcceptPayload\(a.id\), sig\)/a.AcceptPayload(""), sig)/' ./r/pqconfig "pqadmin: accept does not name the old admin"
+mutant $A 's/auth\(o.to, deadline, a.AcceptPayload/auth(a.id, deadline, a.AcceptPayload/' ./r/pqconfig "pqadmin: accept signed by the old admin"
+mutant $A 's/\t_, epoch, keyID := auth\(a.id, deadline, a.OfferPayload\(newID\), sig\)\n/\tvar epoch uint64\n\tvar keyID string\n/' ./r/pqconfig "pqadmin: offer without a signature"
+mutant $A 's/a.AcceptPayload\(a.id, o.seq\), sig\)/a.AcceptPayload("", o.seq), sig)/' ./r/pqconfig "pqadmin: accept does not name the old admin"
 mutant $A 's/\+ a.role \+/+ "config" +/g' ./r/pqconfig "pqadmin: role not signed (signatures move between roles)"
-mutant $A 's/if !isActive\(newID\) \{/if false {/' ./r/pqconfig "pqadmin: offer to an inactive identity"
-mutant $A 's/if !isActive\(id\) \{/if false {/' ./r/pqconfig "pqadmin: first admin not an active identity"
-mutant $A 's/\tauth\(a.id, deadline, a.CancelPayload\(a.pending\), sig\)\n//' ./r/pqconfig "pqadmin: cancel without the admin's signature"
+mutant $A 's/if active, _, _ := keyState\(newID\); !active \{/if active, _, _ := keyState(newID); false \&\& !active {/' ./r/pqconfig "pqadmin: offer to an inactive identity"
+mutant $A 's/if active, _, _ := keyState\(id\); !active \{/if active, _, _ := keyState(id); false \&\& !active {/' ./r/pqconfig "pqadmin: first admin not an active identity"
+mutant $A 's/\tauth\(a.id, deadline, a.CancelPayload\(o.to, o.seq\), sig\)\n//' ./r/pqconfig "pqadmin: cancel without the admin's signature"
 mutant $A 's/if !\(c >= .a. \&\& c <= .z. \|\| c >= .0. \&\& c <= .9. \|\| c == .-.\) \{/if c == 0 {/' ./p/pqadmin "pqadmin: role may contain | (role and action fields could shift)"
+mutant $A 's/if epoch != o.epoch \|\| keyID != o.keyID \{/if false \&\& (epoch != o.epoch || keyID != o.keyID) {/' ./r/pqconfig "pqadmin: offer survives the offering admin's key rotation"
+mutant $A 's/if !active \{\n\t\treturn "the offering admin "/if false \&\& !active {\n\t\treturn "the offering admin "/' ./r/pqconfig "pqadmin: offer survives the offering admin's revocation"
+mutant $A 's/if runtime.ChainHeight\(\) > o.expires \{/if false {/' ./r/pqconfig "pqadmin: offer never expires"
+mutant $A 's/fromID \+ "\|" \+ strconv.FormatUint\(seq, 10\)/fromID + "|1"/' ./r/pqconfig "pqadmin: accept does not name the offer (pre-signed accept completes a later offer)"
+mutant $A 's/(a.CancelPayload\(o.to, o.seq\), sig\)\n\ta.pending = nil)/$1\n\ta.offers = 0/' ./r/pqconfig "pqadmin: offer numbers reused after a cancel"
+mutant $Q 's/"\| admin \(full ID\) \| " \+ cell\(admin.ID\(\)\)/"| admin (full ID) | " + cell(pqid.ShortID(admin.ID()))/' ./r/pqconfig "pqconfig: abbreviated admin ID"
 mutant $Q 's/ \|\| caller.Address\(\) != deployer \{/ {/' ./r/pqconfig "pqconfig: Init by an account other than the deployer"
 mutant $Q 's/if admin != nil \{\n\t\tpanic\("pqconfig: already initialised"\)/if false {\n\t\tpanic("pqconfig: already initialised")/' ./r/pqconfig "pqconfig: Init twice"
 mutant $Q 's/cell\(message\)/message/' ./r/pqconfig "pqconfig: message rendered raw"
 mutant $Q 's/strings.IndexFunc\(msg, isControl\) >= 0/false/' ./r/pqconfig "pqconfig: control characters in the message"
+
+S=tools/pqsign/main.go
+gomutant $S 's/if !registryActions\[m.action\] \{\n\t\treturn nil/if true {\n\t\treturn nil/' tools/pqsign "pqsign: sign accepts a registry action without an expected key"
+gomutant $S 's/if len\(expectNew\) != 64 \{/if false {/; s/!strings.EqualFold\(expectNew, got\)/!strings.HasPrefix(got, strings.ToLower(expectNew))/' tools/pqsign "pqsign: a short key-ID prefix is enough to sign a rotation"
+gomutant $S 's/verb, param, b64.EncodeToString\(pk\), h, h\[:8\]\)/verb, param, "", h[:0], h[:8])/' tools/pqsign "pqsign: the key being bound is not shown"
+gomutant $S 's/if m.nonce != nonce \{/if false \&\& m.nonce != nonce {/' tools/pqsign "pqsign: nonce taken from the node unchecked"
+gomutant $S 's/if m.epoch != epoch \{/if false \&\& m.epoch != epoch {/' tools/pqsign "pqsign: epoch taken from the node unchecked"
+gomutant $S 's/if m.epoch != 0 \|\| m.nonce != 0 \{/if false {/' tools/pqsign "pqsign: register or bind at a non-zero nonce"
+gomutant $S 's/if m.action == "authorize" \{\n\t\twhat = "RealmNonceOf/if false {\n\t\twhat = "RealmNonceOf/' tools/pqsign "pqsign: authorize nonce checked against the registry counter"
+gomutant $S 's/if err != nil \|\| !bytes.Equal\(keyHash\(pk\), m.keyID\) \{/if err != nil || false \&\& !bytes.Equal(keyHash(pk), m.keyID) {/' tools/pqsign "pqsign: key not checked against KeyOf"
+gomutant $S 's/if line == "\( "\+typ\+"\)" \{/if false {/' tools/pqsign "pqsign: ( string) qeval result not parsed"
 
 rm -f "$OUT"
 git status --short -- r p
