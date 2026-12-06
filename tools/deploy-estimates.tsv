@@ -1,14 +1,15 @@
 # tools/deploy.sh estimates: gas used and storage delta (bytes) per step, measured
 # on a local plain gnoland node (permissionless policy), sources without tests.
+# PROVISIONAL (generous) until the local measurement is recorded.
 # key	gasUsed	storageBytes
-p/slhdsa	31000000	23000
-p/pqadmin	10000000	4000
-r/pqid	60000000	60000
-r/pqvault	30000000	25000
-r/pqnotary	25000000	20000
-r/pqboard	22000000	15000
-r/pqconfig	25000000	22000
-r/pqcouncil	40000000	35000
-call:register	55000000	5000
-call:init	20000000	3000
-call:council	20000000	3000
+p/slhdsa	31000000	25000
+p/pqadmin	15000000	5000
+r/pqid	70000000	120000
+r/pqvault	60000000	120000
+r/pqnotary	60000000	120000
+r/pqboard	60000000	120000
+r/pqconfig	60000000	120000
+r/pqcouncil	60000000	120000
+call:register	60000000	10000
+call:init	30000000	10000
+call:council	30000000	10000
