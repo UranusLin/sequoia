@@ -1,0 +1,95 @@
+// RpcChain: Gno RPC (JSON-RPC abci_query on vm/qrender and vm/qeval, status,
+// tx) for reads, and the relayer for writes. Nothing here signs or builds
+// messages; it only moves bytes.
+import { fromB64, fromUtf8, toB64, utf8 } from '../lib/bytes';
+import { RelayerClient } from './relayer';
+import { ChainError, type ChainClient, type RelayResult, type TxStatus } from './types';
+
+type Fetch = typeof fetch;
+
+type AbciResponse = {
+  result?: {
+    response?: { ResponseBase?: { Error?: unknown; Data?: string | null; Log?: string } };
+  };
+  error?: { message?: string; data?: string };
+};
+
+export class RpcChain implements ChainClient {
+  readonly kind = 'rpc' as const;
+  readonly label: string;
+  private relayer: RelayerClient | null;
+
+  constructor(
+    readonly rpcUrl: string,
+    readonly chainId: string,
+    relayerUrl: string,
+    private readonly f: Fetch = (...a) => fetch(...a),
+  ) {
+    this.label = rpcUrl;
+    this.relayer = relayerUrl ? new RelayerClient(relayerUrl, f) : null;
+  }
+
+  private async rpc<T>(method: string, params: Record<string, unknown>): Promise<T> {
+    const r = await this.f(this.rpcUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    });
+    if (!r.ok) throw new ChainError(`${method}: HTTP ${r.status}`);
+    const j = (await r.json()) as T & { error?: { message?: string; data?: string } };
+    if (j.error) throw new ChainError(`${method}: ${j.error.data || j.error.message}`);
+    return j;
+  }
+
+  private async query(path: string, data: string): Promise<string> {
+    const j = await this.rpc<AbciResponse>('abci_query', { path, data: toB64(utf8(data)) });
+    const base = j.result?.response?.ResponseBase;
+    if (!base) throw new ChainError(`${path}: malformed response`);
+    if (base.Error) throw new ChainError(base.Log || `${path} failed`);
+    return base.Data ? fromUtf8(fromB64(base.Data)) : '';
+  }
+
+  async height(): Promise<number> {
+    const j = await this.rpc<{ result: { sync_info: { latest_block_height: string } } }>('status', {});
+    return Number(j.result.sync_info.latest_block_height);
+  }
+
+  /** The chain ID the node reports, to compare with the configured one. */
+  async networkId(): Promise<string> {
+    const j = await this.rpc<{ result: { node_info: { network: string } } }>('status', {});
+    return j.result.node_info.network;
+  }
+
+  render(realm: string, path: string): Promise<string> {
+    return this.query('vm/qrender', `${realm}:${path}`);
+  }
+
+  eval(realm: string, expr: string): Promise<string> {
+    return this.query('vm/qeval', `${realm}.${expr}`);
+  }
+
+  async relay(realm: string, func: string, args: string[]): Promise<RelayResult> {
+    if (!this.relayer) throw new ChainError('no relayer configured (VITE_RELAYER_URL)');
+    return this.relayer.relay(realm, func, args);
+  }
+
+  async txStatus(hash: string): Promise<TxStatus> {
+    try {
+      const hex = hash.replace(/^0x/, '');
+      const bytes = new Uint8Array(hex.match(/../g)?.map((h) => parseInt(h, 16)) ?? []);
+      const j = await this.rpc<{
+        result?: { height: string; tx_result?: { ResponseBase?: { Error?: unknown; Log?: string }; GasUsed?: string } };
+      }>('tx', { hash: toB64(bytes) });
+      if (!j.result) return { state: 'pending' };
+      const tr = j.result.tx_result;
+      return {
+        state: 'committed',
+        height: Number(j.result.height),
+        gasUsed: tr?.GasUsed ? Number(tr.GasUsed) : null,
+        error: tr?.ResponseBase?.Error ? tr.ResponseBase.Log || 'failed' : undefined,
+      };
+    } catch (e) {
+      return { state: 'unknown', detail: (e as Error).message };
+    }
+  }
+}

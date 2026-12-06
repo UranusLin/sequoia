@@ -1,0 +1,469 @@
+// MockChain: an in-memory, deterministic stand-in for the realms, used by the
+// tests and by the clearly labelled offline preview. It is a simulator: it
+// implements the realms' checks (signatures are really verified with
+// @noble/post-quantum) but nothing here is a chain, and every result it
+// returns carries preview: true. It is the only place in the site that encodes
+// the pqid message; that encoder is pinned to the repo fixtures in the tests.
+import { slh_dsa_sha2_128s } from '@noble/post-quantum/slh-dsa.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { fromB64, toB64, toHex, utf8 } from '../lib/bytes';
+import { PQID_CONTEXT, keyPayload } from '../lib/message';
+import { keyId, standaloneId, PARAM_128S } from '../lib/ids';
+import { defaultRealms, type Realms } from './config';
+import { ChainError, type ChainClient, type RelayResult, type TxStatus } from './types';
+
+/** Gas recorded for each call in docs/e2e-gnodev.md (one gnodev run, Gno v1.8.1). */
+export const RECORDED_GAS: Record<string, number> = {
+  Register: 48_860_581,
+  Post: 54_203_429,
+  Withdraw: 56_519_745,
+  Attest: 56_794_426,
+  Approve: 54_950_918,
+  SetMessage: 55_043_215,
+  OfferAdmin: 55_519_184,
+  AcceptAdmin: 56_535_774,
+  NewCouncil: 7_249_911,
+  Propose: 4_614_644,
+};
+
+type Identity = {
+  param: string;
+  pk: Uint8Array;
+  status: 'active' | 'revoked';
+  registryNonce: bigint;
+  realmNonces: Map<string, bigint>;
+};
+
+type Post = { id: string; key: string; height: number; text: string };
+type Attestation = { id: string; key: string; height: number; hash: string; note: string };
+type Council = { members: string[]; threshold: number };
+type Proposal = { council: number; text: string; approvals: Map<string, string>; passedAt: number };
+
+type Value = string | number;
+
+const COOLDOWN = 10;
+const ADDR = /^g1[02-9ac-hj-np-z]{38}$/;
+
+function encodeMessage(
+  chainId: string,
+  pqidPath: string,
+  action: string,
+  caller: string,
+  id: string,
+  nonce: bigint,
+  deadline: bigint,
+  payload: Uint8Array,
+): Uint8Array {
+  const parts: Uint8Array[] = [];
+  const lp = (b: Uint8Array) => {
+    const h = new Uint8Array(4);
+    new DataView(h.buffer).setUint32(0, b.length);
+    parts.push(h, b);
+  };
+  const u64 = (v: bigint) => {
+    const h = new Uint8Array(8);
+    new DataView(h.buffer).setBigUint64(0, v);
+    parts.push(h);
+  };
+  lp(utf8(chainId));
+  lp(utf8(pqidPath));
+  lp(utf8(action));
+  lp(utf8(caller));
+  lp(utf8(id));
+  u64(nonce);
+  u64(deadline);
+  lp(payload);
+  const out = new Uint8Array(parts.reduce((s, p) => s + p.length, 0));
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return out;
+}
+
+/** Parses `Func(arg, ...)` with Go string literals and integers. */
+export function parseCall(expr: string): { fn: string; args: Value[] } {
+  const m = /^\s*([A-Za-z_]\w*)\s*\(([\s\S]*)\)\s*$/.exec(expr);
+  if (!m) throw new ChainError(`preview cannot evaluate ${expr}`);
+  const args: Value[] = [];
+  const s = m[2];
+  let i = 0;
+  while (i < s.length) {
+    while (s[i] === ' ' || s[i] === ',') i++;
+    if (i >= s.length) break;
+    if (s[i] === '"') {
+      let j = i + 1;
+      while (j < s.length && s[j] !== '"') j += s[j] === '\\' ? 2 : 1;
+      args.push(JSON.parse(s.slice(i, j + 1)) as string);
+      i = j + 1;
+    } else {
+      const n = /^-?\d+/.exec(s.slice(i));
+      if (!n) throw new ChainError(`preview cannot parse argument at ${s.slice(i, i + 20)}`);
+      args.push(Number(n[0]));
+      i += n[0].length;
+    }
+  }
+  return { fn: m[1], args };
+}
+
+const str = (v: Value | undefined): string => {
+  if (typeof v !== 'string') throw new ChainError('expected a string argument');
+  return v;
+};
+const int = (v: Value | string | undefined): number => {
+  const n = typeof v === 'number' ? v : Number(v);
+  if (!Number.isSafeInteger(n)) throw new ChainError(`expected an integer, got ${String(v)}`);
+  return n;
+};
+const q = (s: string) => `(${JSON.stringify(s)} string)`;
+
+function checkText(what: string, text: string, max: number, allowEmpty = false) {
+  const n = utf8(text).length;
+  if ((!allowEmpty && n === 0) || n > max) throw new ChainError(`${what} must be 1 to ${max} bytes of valid UTF-8`);
+  for (const ch of text) {
+    const c = ch.codePointAt(0)!;
+    if (c < 0x20 || c === 0x7f) throw new ChainError(`${what} must not contain control characters or line breaks`);
+  }
+}
+
+export class MockChain implements ChainClient {
+  readonly kind = 'mock' as const;
+  readonly label = 'offline preview';
+  private h: number;
+  private ids = new Map<string, Identity>();
+  private posts: Post[] = [];
+  private lastPost = new Map<string, number>();
+  private balances = new Map<string, number>();
+  private attestations: Attestation[] = [];
+  private councils: Council[] = [];
+  private proposals: Proposal[] = [];
+  private admin = '';
+  private pendingAdmin = '';
+  private message = '';
+  private txs = new Map<string, TxStatus>();
+
+  constructor(
+    readonly chainId = 'dev',
+    readonly realms: Realms = defaultRealms,
+    startHeight = 1,
+  ) {
+    this.h = startHeight;
+  }
+
+  async height() {
+    return this.h;
+  }
+
+  // ---- Preview-only setup (not part of ChainClient) ----
+
+  /** Deposit needs -send coins, which the relayer API cannot carry; the preview credits it directly. */
+  previewDeposit(id: string, amount: number) {
+    this.mustActive(id);
+    this.balances.set(id, (this.balances.get(id) ?? 0) + amount);
+  }
+  /** pqconfig's first admin is a source constant on chain; the preview sets it. */
+  previewSetAdmin(id: string) {
+    this.admin = id;
+    this.pendingAdmin = '';
+  }
+  previewAdvance(blocks: number) {
+    this.h += blocks;
+  }
+
+  // ---- ChainClient ----
+
+  async render(realm: string, path: string): Promise<string> {
+    const r = this.realms;
+    if (realm === r.pqboard) {
+      const rows = [...this.posts]
+        .reverse()
+        .map((p) => `| ${p.height} | [${p.id}](/r/pqid:${p.id}) | \`${p.key}\` | ${escapeCell(p.text)} |`);
+      return `# pqboard: posts signed with post-quantum keys\n\n${rows.length ? '| height | author | key ID | text |\n|---|---|---|---|\n' + rows.join('\n') : 'No posts here.'}\n`;
+    }
+    if (realm === r.pqid && path.startsWith(':')) {
+      const id = path.slice(1);
+      const rec = this.ids.get(id);
+      if (!rec) return `# pqid\n\nNo identity ${id}.\n`;
+      const nonces = [...rec.realmNonces].map(([k, v]) => `| ${k} | ${v} |`).join('\n');
+      return `# ${id}\n\n| | |\n|---|---|\n| status | ${rec.status} |\n| key ID | \`${keyId(rec.pk)}\` |\n\n| realm | next nonce |\n|---|---|\n${nonces}\n`;
+    }
+    if (realm === r.pqconfig) {
+      return `# pqconfig\n\n| | |\n|---|---|\n| admin | \`${this.admin}\` |\n| pending admin | \`${this.pendingAdmin}\` |\n| message | ${escapeCell(this.message)} |\n`;
+    }
+    return `# ${realm}\n\n(The preview renders only pqboard, pqid identity pages and pqconfig.)\n`;
+  }
+
+  async eval(realm: string, expr: string): Promise<string> {
+    const { fn, args } = parseCall(expr);
+    const r = this.realms;
+    const key = `${realm}.${fn}`;
+    switch (key) {
+      case `${r.pqid}.StandaloneID`:
+        return q(standaloneId(str(args[0]), fromB64(str(args[1]))));
+      case `${r.pqid}.Status`: {
+        const rec = this.ids.get(str(args[0]));
+        return q(rec ? rec.status : 'none');
+      }
+      case `${r.pqid}.DigestRegister`: {
+        const param = str(args[0]);
+        const pk = fromB64(str(args[1]));
+        this.checkKey(param, pk);
+        const deadline = int(args[2]);
+        this.checkDeadline(deadline);
+        const id = standaloneId(param, pk);
+        if (this.ids.has(id)) throw new ChainError(`pqid: ${id} already exists`);
+        return q(this.msg('register', '', id, 0n, deadline, keyPayload(param, pk)));
+      }
+      case `${r.pqid}.DigestAuthorize`:
+        return q(this.digestAuthorize(str(args[0]), str(args[1]), int(args[2]), str(args[3])));
+      case `${r.pqid}.RealmNonceOf`:
+        return `(${this.mustActive(str(args[0])).realmNonces.get(str(args[1])) ?? 0n} uint64)`;
+      case `${r.pqboard}.DigestPost`:
+        return q(this.digestAuthorize(r.pqboard, str(args[0]), int(args[2]), postPayload(str(args[1]))));
+      case `${r.pqboard}.NextPostAt`: {
+        const last = this.lastPost.get(str(args[0]));
+        return `(${last === undefined ? 0 : last + COOLDOWN} int64)`;
+      }
+      case `${r.pqvault}.DigestWithdraw`:
+        return q(
+          this.digestAuthorize(r.pqvault, str(args[0]), int(args[3]), withdrawPayload(str(args[1]), int(args[2]))),
+        );
+      case `${r.pqvault}.BalanceOf`:
+        return `(${this.balances.get(str(args[0])) ?? 0} int64)`;
+      case `${r.pqnotary}.DigestAttest`:
+        return q(this.digestAuthorize(r.pqnotary, str(args[0]), int(args[3]), attestPayload(str(args[1]), str(args[2]))));
+      case `${r.pqcouncil}.DigestApprove`: {
+        const [c, p] = [int(args[0]), int(args[1])];
+        const pr = this.mustProposal(c, p);
+        return q(this.digestAuthorize(r.pqcouncil, str(args[2]), int(args[3]), `approve|${c}|${p}|${pr.text}`));
+      }
+      case `${r.pqconfig}.DigestSetMessage`:
+        return q(this.digestAuthorize(r.pqconfig, this.admin, int(args[1]), `admin|${setAction(str(args[0]))}`));
+      case `${r.pqconfig}.DigestOfferAdmin`:
+        return q(this.digestAuthorize(r.pqconfig, this.admin, int(args[1]), `admin-offer|${str(args[0])}`));
+      case `${r.pqconfig}.DigestAcceptAdmin`:
+        if (!this.pendingAdmin) throw new ChainError('pqconfig: no pending offer');
+        return q(this.digestAuthorize(r.pqconfig, this.pendingAdmin, int(args[0]), `admin-accept|${this.admin}`));
+      case `${r.pqconfig}.Message`:
+        return q(this.message);
+    }
+    throw new ChainError(`preview does not implement ${key}`);
+  }
+
+  async relay(realm: string, func: string, args: string[]): Promise<RelayResult> {
+    const r = this.realms;
+    const key = `${realm}.${func}`;
+    try {
+      switch (key) {
+        case `${r.pqid}.Register`: {
+          const [param, pkB64, dl, sig] = args;
+          const pk = fromB64(pkB64);
+          this.checkKey(param, pk);
+          const deadline = int(dl);
+          this.checkDeadline(deadline);
+          const id = standaloneId(param, pk);
+          if (this.ids.has(id)) throw new ChainError(`pqid: ${id} already exists`);
+          const m = encodeMessage(this.chainId, r.pqid, 'register', '', id, 0n, BigInt(deadline), keyPayload(param, pk));
+          this.verify(pk, m, sig, 'pqid: invalid proof of possession');
+          this.ids.set(id, { param, pk, status: 'active', registryNonce: 0n, realmNonces: new Map() });
+          break;
+        }
+        case `${r.pqboard}.Post`: {
+          const [id, text, dl, sig] = args;
+          const payload = postPayload(text);
+          const next = (this.lastPost.get(id) ?? -Infinity) + COOLDOWN;
+          if (this.h < next) throw new ChainError(`pqboard: cooldown; ${id} may post again at height ${next}`);
+          const key = this.authorize(r.pqboard, id, int(dl), payload, sig);
+          this.posts.push({ id, key, height: this.h, text });
+          this.lastPost.set(id, this.h);
+          break;
+        }
+        case `${r.pqvault}.Withdraw`: {
+          const [id, to, amt, dl, sig] = args;
+          const amount = int(amt);
+          const payload = withdrawPayload(to, amount);
+          const bal = this.balances.get(id) ?? 0;
+          if (amount > bal) throw new ChainError(`pqvault: balance of ${id} is ${bal}ugnot`);
+          this.authorize(r.pqvault, id, int(dl), payload, sig);
+          this.balances.set(id, bal - amount);
+          break;
+        }
+        case `${r.pqnotary}.Attest`: {
+          const [id, hash, note, dl, sig] = args;
+          const key = this.authorize(r.pqnotary, id, int(dl), attestPayload(hash, note), sig);
+          this.attestations.push({ id, key, height: this.h, hash, note });
+          break;
+        }
+        case `${r.pqcouncil}.NewCouncil`: {
+          const members = args[0].split(',').map((s) => s.trim());
+          const threshold = int(args[1]);
+          if (new Set(members).size !== members.length) throw new ChainError('pqcouncil: duplicate member');
+          if (members.length > 20) throw new ChainError('pqcouncil: at most 20 members');
+          for (const m of members) this.mustActive(m);
+          if (threshold < 1 || threshold > members.length) throw new ChainError('pqcouncil: threshold out of range');
+          this.councils.push({ members, threshold });
+          return this.commit(func, args, { returned: this.councils.length - 1 });
+        }
+        case `${r.pqcouncil}.Propose`: {
+          const c = int(args[0]);
+          if (!this.councils[c]) throw new ChainError(`pqcouncil: no council ${c}`);
+          checkText('pqcouncil: text', args[1], 280);
+          this.proposals.push({ council: c, text: args[1], approvals: new Map(), passedAt: 0 });
+          return this.commit(func, args, { returned: this.proposals.length - 1 });
+        }
+        case `${r.pqcouncil}.Approve`: {
+          const [cs, ps, id, dl, sig] = args;
+          const [c, p] = [int(cs), int(ps)];
+          const pr = this.mustProposal(c, p);
+          const cl = this.councils[c];
+          if (!cl.members.includes(id)) throw new ChainError(`pqcouncil: "${id}" is not a member of council ${c}`);
+          if (pr.passedAt) throw new ChainError('pqcouncil: proposal already passed');
+          if (pr.approvals.has(id)) throw new ChainError(`pqcouncil: ${id} already approved`);
+          const key = this.authorize(r.pqcouncil, id, int(dl), `approve|${c}|${p}|${pr.text}`, sig);
+          pr.approvals.set(id, key);
+          if (pr.approvals.size >= cl.threshold) pr.passedAt = this.h;
+          break;
+        }
+        case `${r.pqconfig}.SetMessage`: {
+          const [msg, dl, sig] = args;
+          this.authorize(r.pqconfig, this.admin, int(dl), `admin|${setAction(msg)}`, sig);
+          this.message = msg;
+          break;
+        }
+        case `${r.pqconfig}.OfferAdmin`: {
+          const [newId, dl, sig] = args;
+          this.authorize(r.pqconfig, this.admin, int(dl), `admin-offer|${newId}`, sig);
+          this.pendingAdmin = newId;
+          break;
+        }
+        case `${r.pqconfig}.AcceptAdmin`: {
+          const [dl, sig] = args;
+          if (!this.pendingAdmin) throw new ChainError('pqconfig: no pending offer');
+          this.authorize(r.pqconfig, this.pendingAdmin, int(dl), `admin-accept|${this.admin}`, sig);
+          this.admin = this.pendingAdmin;
+          this.pendingAdmin = '';
+          break;
+        }
+        default:
+          throw new ChainError(`preview does not implement ${key}`);
+      }
+    } catch (e) {
+      // A failed transaction still lands in a block and changes nothing (every
+      // check runs before any write), as on chain.
+      this.h++;
+      throw e;
+    }
+    return this.commit(func, args);
+  }
+
+  async txStatus(hash: string): Promise<TxStatus> {
+    return this.txs.get(hash) ?? { state: 'unknown', detail: 'no such preview transaction' };
+  }
+
+  // ---- Queries the UI uses in the preview ----
+
+  proposal(c: number, p: number) {
+    const pr = this.mustProposal(c, p);
+    return { text: pr.text, approvals: [...pr.approvals.keys()], passedAt: pr.passedAt, ...this.councils[c] };
+  }
+  configState() {
+    return { admin: this.admin, pending: this.pendingAdmin, message: this.message };
+  }
+  attestationsOf(hash: string) {
+    return this.attestations.filter((a) => a.hash === hash);
+  }
+
+  // ---- internals ----
+
+  private commit(func: string, args: string[], extra: { returned?: number } = {}): RelayResult & { returned?: number } {
+    const height = this.h++;
+    const hash = toHex(sha256(utf8(`${this.chainId}|${height}|${func}|${args.join('|')}`))).toUpperCase();
+    const gas = RECORDED_GAS[func] ?? null;
+    this.txs.set(hash, { state: 'committed', height, gasUsed: gas });
+    return {
+      hash,
+      height,
+      gasUsed: gas,
+      preview: true,
+      gasNote: 'recorded for this call in docs/e2e-gnodev.md; not measured here',
+      ...extra,
+    };
+  }
+
+  private msg(action: string, caller: string, id: string, nonce: bigint, deadline: number, payload: Uint8Array) {
+    return toB64(encodeMessage(this.chainId, this.realms.pqid, action, caller, id, nonce, BigInt(deadline), payload));
+  }
+
+  private digestAuthorize(caller: string, id: string, deadline: number, payload: string): string {
+    if (utf8(payload).length > 1024) throw new ChainError('pqid: payload longer than 1024 bytes');
+    const rec = this.mustActive(id);
+    this.checkDeadline(deadline);
+    return this.msg('authorize', caller, id, rec.realmNonces.get(caller) ?? 0n, deadline, utf8(payload));
+  }
+
+  private authorize(caller: string, id: string, deadline: number, payload: string, sigB64: string): string {
+    const rec = this.mustActive(id);
+    this.checkDeadline(deadline);
+    const nonce = rec.realmNonces.get(caller) ?? 0n;
+    const m = encodeMessage(this.chainId, this.realms.pqid, 'authorize', caller, id, nonce, BigInt(deadline), utf8(payload));
+    this.verify(rec.pk, m, sigB64, `pqid: invalid signature for ${caller}`);
+    rec.realmNonces.set(caller, nonce + 1n);
+    return keyId(rec.pk);
+  }
+
+  private verify(pk: Uint8Array, m: Uint8Array, sigB64: string, err: string) {
+    let sig: Uint8Array;
+    try {
+      sig = fromB64(sigB64);
+    } catch {
+      throw new ChainError('signature is not valid base64');
+    }
+    if (sig.length !== 7856) throw new ChainError('pqid: signature length does not match parameter set ' + PARAM_128S);
+    if (!slh_dsa_sha2_128s.verify(sig, m, pk, { context: utf8(PQID_CONTEXT) })) throw new ChainError(err);
+  }
+
+  private checkKey(param: string, pk: Uint8Array) {
+    if (param !== PARAM_128S) throw new ChainError(`preview supports only ${PARAM_128S}`);
+    if (pk.length !== 32) throw new ChainError('pqid: public key must be 32 bytes');
+  }
+
+  private checkDeadline(deadline: number) {
+    if (deadline < this.h) throw new ChainError(`pqid: signature expired (deadline ${deadline}, height ${this.h})`);
+  }
+
+  private mustActive(id: string): Identity {
+    const rec = this.ids.get(id);
+    if (!rec) throw new ChainError(`pqid: unknown identity ${JSON.stringify(id)}`);
+    if (rec.status !== 'active') throw new ChainError(`pqid: identity ${id} is revoked`);
+    return rec;
+  }
+
+  private mustProposal(c: number, p: number): Proposal {
+    const pr = this.proposals[p];
+    if (!pr || pr.council !== c) throw new ChainError(`pqcouncil: no proposal ${p} in council ${c}`);
+    return pr;
+  }
+}
+
+function postPayload(text: string) {
+  checkText('pqboard: text', text, 280);
+  return `post|${text}`;
+}
+function withdrawPayload(to: string, amount: number) {
+  if (!ADDR.test(to)) throw new ChainError('pqvault: invalid recipient address');
+  if (amount <= 0) throw new ChainError('pqvault: amount must be positive');
+  return `withdraw|${to}|${amount}ugnot`;
+}
+function attestPayload(hash: string, note: string) {
+  if (!/^[0-9a-f]{64}$/.test(hash)) throw new ChainError('pqnotary: document hash must be 64 lower-case hex digits (SHA-256)');
+  checkText('pqnotary: note', note, 140, true);
+  return `attest|${hash}|${note}`;
+}
+function setAction(msg: string) {
+  if (utf8(msg).length > 140 || /[\r\n]/.test(msg)) throw new ChainError('pqconfig: message must be one line of at most 140 bytes');
+  return `set-message|${msg}`;
+}
+function escapeCell(s: string) {
+  return s.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}

@@ -1,0 +1,93 @@
+// Decoding and checking of the pqid message a realm's Digest helper returns.
+// The site never builds this format: it fetches the bytes with vm/qeval, then,
+// like tools/pqsign, decodes them and refuses to sign unless every field is
+// what the user asked for. The nonce is the only field taken unchecked.
+import { fromUtf8, equalBytes } from './bytes';
+
+export type PqidMessage = {
+  chainId: string;
+  pqidPath: string;
+  action: string;
+  caller: string;
+  id: string;
+  nonce: bigint;
+  deadline: bigint;
+  payload: Uint8Array;
+  /** Byte layout, for the specimen diagram. */
+  fields: { name: string; start: number; end: number; lenPrefix: boolean }[];
+};
+
+export const PQID_CONTEXT = 'pqid/v2';
+
+export function parseMessage(b: Uint8Array): PqidMessage {
+  let off = 0;
+  const fields: PqidMessage['fields'] = [];
+  const lp = (name: string): Uint8Array => {
+    if (off + 4 > b.length) throw new Error(`message ends inside the length of ${name}`);
+    const n = ((b[off] << 24) | (b[off + 1] << 16) | (b[off + 2] << 8) | b[off + 3]) >>> 0;
+    if (off + 4 + n > b.length) throw new Error(`message ends inside ${name}`);
+    fields.push({ name, start: off, end: off + 4 + n, lenPrefix: true });
+    const v = b.subarray(off + 4, off + 4 + n);
+    off += 4 + n;
+    return v;
+  };
+  const u64 = (name: string): bigint => {
+    if (off + 8 > b.length) throw new Error(`message ends inside ${name}`);
+    let x = 0n;
+    for (let i = 0; i < 8; i++) x = (x << 8n) | BigInt(b[off + i]);
+    fields.push({ name, start: off, end: off + 8, lenPrefix: false });
+    off += 8;
+    return x;
+  };
+  const chainId = fromUtf8(lp('chain ID'));
+  const pqidPath = fromUtf8(lp('pqid path'));
+  const action = fromUtf8(lp('action'));
+  const caller = fromUtf8(lp('caller realm'));
+  const id = fromUtf8(lp('identity'));
+  const nonce = u64('nonce');
+  const deadline = u64('deadline');
+  const payload = lp('payload');
+  if (off !== b.length) throw new Error(`${b.length - off} trailing bytes after the payload`);
+  return { chainId, pqidPath, action, caller, id, nonce, deadline, payload: payload.slice(), fields };
+}
+
+export type Expect = {
+  chainId: string;
+  pqidPath: string;
+  action: string;
+  caller: string;
+  id: string;
+  deadline: number;
+  payload: Uint8Array;
+};
+
+/** Returns a list of mismatches; empty means the message is what was asked for. */
+export function checkMessage(m: PqidMessage, want: Expect): string[] {
+  const bad: string[] = [];
+  const cmp = (what: string, got: string, exp: string) => {
+    if (got !== exp) bad.push(`${what}: realm returned ${JSON.stringify(got)}, expected ${JSON.stringify(exp)}`);
+  };
+  cmp('chain ID', m.chainId, want.chainId);
+  cmp('pqid path', m.pqidPath, want.pqidPath);
+  cmp('action', m.action, want.action);
+  cmp('caller realm', m.caller, want.caller);
+  cmp('identity', m.id, want.id);
+  cmp('deadline', m.deadline.toString(), String(want.deadline));
+  if (!equalBytes(m.payload, want.payload)) {
+    bad.push(`payload: realm returned ${JSON.stringify(fromUtf8(m.payload))}, expected ${JSON.stringify(fromUtf8(want.payload))}`);
+  }
+  return bad;
+}
+
+/** lp(paramSet) || pk: the payload of register/bind/rotate messages (decoded for the check). */
+export function keyPayload(param: string, pk: Uint8Array): Uint8Array {
+  const p = new TextEncoder().encode(param);
+  const out = new Uint8Array(4 + p.length + pk.length);
+  new DataView(out.buffer).setUint32(0, p.length);
+  out.set(p, 4);
+  out.set(pk, 4 + p.length);
+  return out;
+}
+
+/** A Go string literal. JSON string syntax is a subset of Go's interpreted string literals. */
+export const goString = (s: string): string => JSON.stringify(s);
