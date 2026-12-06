@@ -125,3 +125,5 @@ du -sk "$D/slhdsa"
 echo "$PW" | run gnokey maketx addpkg -pkgpath gno.land/p/e2edeploy/slhdsa -pkgdir "$D/slhdsa" \
 	-gas-fee 10000000ugnot -gas-wanted 3000000000 -max-deposit 100000000000ugnot "${NET[@]}" owner
 run gnokey query vm/qeval -remote "$RPC" -data 'gno.land/p/e2edeploy/slhdsa.SignatureSize'
+# Remove the copy so `gno test ./...` from the repository root does not pick it up.
+rm -rf "$D"

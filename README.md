@@ -1,102 +1,315 @@
-# slh-gno: SLH-DSA signature verification in pure Gno
+# slh-gno: post-quantum keys for Gno.land addresses
 
-A stateless Gno package (`p/slhdsa`) that verifies **SLH-DSA** signatures as
-specified in **FIPS 205** (Stateless Hash-Based Digital Signature Standard,
-August 2024), the hash-based post-quantum signature scheme formerly known as
-SPHINCS+.
+A Gno.land account is controlled by a secp256k1 or ed25519 key, and a large quantum computer would break
+both. This repository gives realms a second authority they can require: an **SLH-DSA** (FIPS 205) public key
+bound to an address, with signatures verified on chain in pure Gno.
 
-- Parameter sets: **SLH-DSA-SHA2-128s** (primary) and **SLH-DSA-SHA2-128f**.
-  Both use the SHA2 security-category-1 instantiation (FIPS 205 §11.2.1) and
-  share all code; only the parameters differ.
-- Verification only. No key generation or signing.
-- Written from the FIPS 205 text. Conformance is checked against the NIST
-  ACVP test vectors, and the code has no dependencies beyond Gno's
-  `crypto/sha256`.
+| Path | What |
+|---|---|
+| `p/slhdsa` | pure package: SLH-DSA-SHA2-128s and -128f signature verification (FIPS 205) |
+| `r/pqid` | registry realm: binds a key to an address; `Authorize` lets other realms require a post-quantum signature |
+| `r/pqvault` | vault realm built on `r/pqid`: ugnot per owner, withdrawable only with the owner's post-quantum signature |
+| `tools/pqsign` | Go CLI: key file, gets the bytes to sign from the realm, signs with CIRCL, sends with gnokey |
+| `conformance/slhdsa` | test-only package: the full NIST ACVP vector sets (1.9 MB, not deployed) |
+| `tools/fixturegen` | Go: generates the signed realm test fixtures with CIRCL |
+| `tools/e2e/gnodev-e2e.sh` | the end-to-end run on a local gnodev chain ([record](docs/e2e-gnodev.md)) |
+| `tools/rename-ns.sh` | changes the placeholder namespace `slhgno` |
+| `tools/vecgen`, `tools/acvpconv` | regenerate the `p/slhdsa` and ACVP test vectors |
 
-The module path is set in `p/slhdsa/gnomod.toml`.
+The design and its reasoning are in [docs/design.md](docs/design.md). **Nothing here is audited.**
 
-## API
+## Architecture
+
+```
+  owner's account key ─► Bind(paramSet, pk, sig)                direct user call; sig = proof of possession
+  anyone ──────────────► Rotate(addr, newParamSet, newPk, sig)  sig by the CURRENT post-quantum key
+  anyone ──────────────► Revoke(addr, sig)                      sig by the current key; permanent tombstone
+                       ┌──────────────────────┐
+                       │       r/pqid         │  per address: parameter set, public key, nonce,
+                       │                      │  bound-at height, use count, revoked flag
+  other realm ───────► │ Authorize(addr,      │  verifies with p/slhdsa, nonce++, emits event,
+  (e.g. r/pqvault)     │   payload, sig)      │  panics on any failure
+                       └──────────────────────┘
+                                 ▲
+  anyone ──► r/pqvault.Withdraw(owner, to, amount, sig)
+               checks args and balance ─► pqid.Authorize(owner, "withdraw|to|amountugnot", sig)
+               ─► debits the balance ─► banker sends the coins
+```
+
+Once an address has bound a key, the account key has no further power in `r/pqid`: it cannot rotate,
+revoke, re-bind or authorise. In `r/pqvault` it can deposit but never withdraw.
+
+### Signed message
+
+Every signature is SLH-DSA "pure" `slh_sign` with context string `pqid/v1` over:
+
+```
+msg = lp(chain ID) || lp(pqid realm path) || lp(action) || lp(caller realm)
+   || lp(address) || u64be(nonce) || lp(payload)            lp(x) = u32be(len(x)) || x
+```
+
+| action | caller realm | nonce | payload | signed by |
+|---|---|---|---|---|
+| `bind` | empty | 0 | lp(parameter set) \|\| public key | the new key |
+| `rotate` | empty | current | lp(new parameter set) \|\| new public key | the current key |
+| `revoke` | empty | current | empty | the current key |
+| `authorize` | `cur.Previous().PkgPath()` of the realm calling `Authorize` | current | chosen by that realm | the current key |
+
+Every variable-length field is length-prefixed, so distinct field tuples never encode to the same bytes.
+Each public function fixes its own action, and `Authorize` takes the caller realm from `cur.Previous()`, not
+from an argument. The nonce is per address and moves only when a call succeeds (failure panics, which
+reverts the transaction).
+
+Clients never assemble this by hand. `pqid.DigestBind`, `DigestRotate`, `DigestRevoke`, `DigestAuthorize`
+and `pqvault.DigestWithdraw` return the exact message (base64) for the current chain ID and nonce, and
+`pqsign` signs what they return. The format is implemented twice: in `r/pqid/message.gno` and, as a test
+oracle, in `tools/fixturegen`. The realm tests check that both produce the same bytes.
+
+### Interfaces
+
+`r/pqid` (keys and signatures are `[]byte` arguments, passed base64-encoded in `gnokey maketx call -args`;
+the VM keeper decodes them before the realm runs):
 
 ```go
-const PublicKeySize = 32       // PK.seed || PK.root (both parameter sets)
-const SignatureSize = 7856     // SLH-DSA-SHA2-128s
-const SignatureSize128f = 17088 // SLH-DSA-SHA2-128f
+func Bind(cur realm, paramSet string, pk []byte, sig []byte)
+func Rotate(cur realm, addr address, newParamSet string, newPk []byte, sig []byte)
+func Revoke(cur realm, addr address, sig []byte)
+func Authorize(cur realm, addr address, payload string, sig []byte) (nonce uint64, keyID string)
 
-// slh_verify (FIPS 205 Algorithm 24): pure signature with a context string
-// (0 to 255 bytes; nil means empty).
-func Verify(pk, msg, sig, ctx []byte) bool
+func Status(addr address) string            // "none", "active", "revoked"
+func IsActive(addr address) bool
+func KeyOf(addr address) (paramSet, pkBase64 string)
+func NonceOf(addr address) uint64
+func DigestBind(addr address, paramSet, pkB64 string) string
+func DigestRotate(addr address, newParamSet, newPkB64 string) string
+func DigestRevoke(addr address) string
+func DigestAuthorize(callerRealm string, addr address, payload string) string
+```
 
-// slh_verify_internal (Algorithm 20): msg is fed to H_msg as-is. Needed for
-// the NIST internal-interface vectors; applications should use Verify.
-func VerifyInternal(pk, msg, sig []byte) bool
+`paramSet` is `SLH-DSA-SHA2-128s` (7,856-byte signatures) or `SLH-DSA-SHA2-128f` (17,088 bytes).
+`Authorize` accepts only realm callers (`IsCode()` and not ephemeral), and payloads up to 1,024 bytes.
 
-// The same two functions for SLH-DSA-SHA2-128f.
+`r/pqvault`:
+
+```go
+func Deposit(cur realm)                   // maketx call -send <n>ugnot; caller must have an active pqid key
+func Withdraw(cur realm, owner, to address, amount int64, sig []byte)
+func DigestWithdraw(owner, to address, amount int64) string
+func BalanceOf(owner address) int64
+```
+
+Both realms have `Render` pages: totals, recent activity, a per-address page (`:g1...`), the message format,
+and the measured gas.
+
+`p/slhdsa`:
+
+```go
+const PublicKeySize = 32         // PK.seed || PK.root (both parameter sets)
+const SignatureSize = 7856       // SLH-DSA-SHA2-128s
+const SignatureSize128f = 17088  // SLH-DSA-SHA2-128f
+
+func Verify(pk, msg, sig, ctx []byte) bool          // slh_verify, Algorithm 24
+func VerifyInternal(pk, msg, sig []byte) bool       // slh_verify_internal, Algorithm 20
 func Verify128f(pk, msg, sig, ctx []byte) bool
 func VerifyInternal128f(pk, msg, sig []byte) bool
 ```
 
-The functions return `false` and do not panic when the public key or signature
-has the wrong length, the context is longer than 255 bytes, or the signature is
-malformed. They do not modify their arguments.
+The `p/slhdsa` functions return `false` (they do not panic) on wrong lengths, a context over 255 bytes or a
+malformed signature, and do not modify their arguments. Pre-hash HashSLH-DSA is not supported.
 
-Pre-hash signatures (HashSLH-DSA, Algorithms 23/25) are not supported.
+## Running it
 
-## Layout
-
-| Path | Contents |
-|---|---|
-| `p/slhdsa/slhdsa.gno` | public API, `slh_verify`, `slh_verify_internal` |
-| `p/slhdsa/trees.gno` | `chain`, `wots_pkFromSig`, `xmss_pkFromSig`, `ht_verify`, `fors_pkFromSig` |
-| `p/slhdsa/hash.gno` | F/H/T_l and H_msg (MGF1-SHA-256), `base_2b` |
-| `p/slhdsa/address.gno` | 22-byte compressed address ADRSc (Table 3) |
-| `p/slhdsa/params.gno` | parameter sets and derived values |
-| `tools/acvpconv` | converts the NIST ACVP JSON files into `acvp*_vectors_test.gno` |
-| `tools/vecgen` | generates `vectors_test.gno` with Cloudflare CIRCL |
-
-## Running the tests
-
-Requires Gno (tested with v1.8.1).
+Requires Gno v1.8.1 and Go (the tools use `github.com/cloudflare/circl` v1.6.5).
 
 ```sh
 export PATH=$HOME/.gno/bin:$PATH GNOROOT=$HOME/.gno/src
-gno test -v ./p/slhdsa      # about 5 s wall clock on an Apple-silicon laptop
-gno fmt -diff ./p/slhdsa/*.gno
-gno lint ./p/slhdsa
+
+gno test ./...                      # all four Gno packages, about 5 s
+gno test -v ./r/pqid ./r/pqvault    # realm tests only
+(cd tools/pqsign && go test ./...)
+gno fmt -diff ./p/slhdsa/*.gno ./r/pqid/*.gno ./r/pqvault/*.gno ./conformance/slhdsa/*.gno
+gno lint ./p/slhdsa ./r/pqid ./r/pqvault ./conformance/slhdsa
+
+tools/e2e/gnodev-e2e.sh 2>&1 | tee .scratch/e2e.log   # local chain, see docs/e2e-gnodev.md
 ```
 
-What the tests cover:
+### Using pqsign against a chain
 
-- **NIST ACVP** (`TestACVPSHA2128s`, `TestACVPSHA2128f`): every
-  SLH-DSA-SHA2-128s and -128f case from the ACVP-Server `SLH-DSA-sigVer-FIPS205`
-  vector set, in both the external "pure" group (with context strings) and the
-  internal-interface group. That is 14 + 14 cases per parameter set, 4 valid and
-  24 invalid. The invalid cases include a modified R, modified FORS signature,
-  modified hypertree signature, modified message, and signatures that are too
-  short or too long. Pre-hash groups are skipped. The test checks these counts,
-  so a converter bug cannot silently drop cases.
-- **CIRCL vectors** (`TestCirclVectors`): 7 SLH-DSA-SHA2-128s signatures from
-  an independent implementation. They cover message lengths 0, 1, 33 and 1000
-  bytes, contexts of 0, 12 and 255 bytes, and two key pairs.
-- **Tampering** (`TestTamperedSignature`): first checks that the vector
-  verifies, then flips one bit at a time in R, in the secret value and in the
-  authentication path of each of the 14 FORS trees, and in the first and last
-  WOTS+ chain value and the authentication path of each of the 7 hypertree
-  layers. The test also checks that the region offsets sum to 7,856 bytes.
-- **Wrong inputs** (`TestWrongInputs`, `TestMaxContext`): wrong message, wrong
-  or missing context, a 256-byte context, a changed PK.seed or PK.root, another
-  key, public keys and signatures that are too short, too long, nil or all
-  zero, and the wrong-length cases for `VerifyInternal`.
-- **Interface consistency** (`TestInternalMatchesExternal`): `VerifyInternal`
-  accepts `0x00 || len(ctx) || ctx || msg` and rejects the bare `msg`.
-- **Optimized loops** (`TestChainMatchesAlgorithm5`, `TestClimbMatchesSpec`):
-  the in-place `chain` and Merkle-path code is compared with direct
-  transcriptions of the FIPS 205 pseudocode.
+```sh
+cd tools/pqsign && go build -o pqsign .
+./pqsign keygen -out alice.key                       # SLH-DSA-SHA2-128s by default; file mode 0600
+./pqsign bind     -key alice.key -addr g1alice... -from alice            # prints the gnokey command
+./pqsign bind     -key alice.key -addr g1alice... -from alice -broadcast # or runs it
+./pqsign withdraw -key alice.key -owner g1alice... -to g1bob... -amount 1000000 -from anyone -broadcast
+./pqsign rotate   -key alice.key -new alice2.key -addr g1alice... -from anyone -broadcast
+./pqsign revoke   -key alice2.key -addr g1alice... -from anyone -broadcast
+./pqsign sign     -key alice.key -msg <base64 from any Digest helper>   # for other realms
+```
 
-## Regenerating the vectors
+Network flags: `-remote` (default `127.0.0.1:26657`), `-chainid` (default `dev`), `-pqid`, `-vault`, `-home`
+(gnokey home), `-gas-wanted` (default 300,000,000), `-gas-fee`, `-simulate`, `-insecure-password-stdin`.
+Before signing, pqsign prints the decoded message and refuses if its action, address, chain ID, registry
+path or (for withdraw) caller realm differ from what the command asked for.
 
-NIST ACVP vectors (the JSON files are about 30 MB each and are not committed).
-The committed files were made from ACVP-Server commit
-`c719d09ba78c58c8a2083f0967c23fafb2e088bc`:
+### Deploying
+
+The module paths use the placeholder namespace `slhgno` (`gno.land/p/slhgno/slhdsa`,
+`gno.land/r/slhgno/pqid`, `gno.land/r/slhgno/pqvault`). To change it:
+
+```sh
+tools/rename-ns.sh <namespace>     # rewrites the paths and regenerates the signed test fixtures
+gno test ./...
+```
+
+This was checked with a namespace of a different length: all Gno and Go tests pass after the rename. Deploy
+in dependency order, `p/slhdsa`, then `r/pqid`, then `r/pqvault`, with `gnokey maketx addpkg`. Nothing here
+has been deployed to a public network.
+
+Package directories, as uploaded by `addpkg` (test files included): `p/slhdsa` 228 KB, `r/pqid` 236 KB,
+`r/pqvault` 88 KB, all under the 1 MB transaction limit. The realm directories are mostly signed test
+fixtures.
+
+## What the tests show
+
+25 Gno tests in four packages, plus 2 Go tests for pqsign. Realm test signatures are real: `tools/fixturegen`
+makes them with CIRCL from deterministic keys (Gno cannot sign), and regenerating them gives identical
+files.
+
+**`p/slhdsa`** (15 tests):
+- One valid NIST ACVP case per parameter set, plus the same case with the last bit flipped.
+- 7 CIRCL signatures (messages of 0-1,000 bytes, contexts of 0-255 bytes, two key pairs).
+- 50 single-bit flips: R, each of the 14 FORS trees (secret value and auth path), and each of the 7 hypertree
+  layers (first and last WOTS+ value, auth path). Each flip must be rejected.
+- Wrong message, context, key, lengths (short, long, nil, all zero), a 256-byte context, and
+  `VerifyInternal` consistency.
+- The in-place `chain` and Merkle-path loops against literal transcriptions of FIPS 205 Algorithms 5, 11
+  and 17.
+- Gas measurement tests.
+
+**`conformance/slhdsa`** (2 tests): every SLH-DSA-SHA2-128s and -128f sigVer case of the NIST ACVP-Server
+set (vsId 53), pure external and internal interface: 28 cases per parameter set (4 valid, 24 invalid), with
+the counts checked. It moved out of `p/slhdsa` so the deployed package stays under 1 MB.
+
+**`r/pqid`** (7 tests):
+- Message encoding pinned byte for byte. The Digest helpers equal the generator's independent encoding.
+  The live chain ID is the one signed: under chain ID `other-chain` the realm produces the wrong-chain
+  fixture's bytes.
+- Bind: refused from a realm caller (direct user call only). Refused for another address using someone
+  else's proof of possession, for a signature over another chain ID, for another registry path, and for a
+  different key. Then accepted. A replay is refused, and so is a second key bound with the account key alone.
+- Authorize: refused from another realm (cross-realm replay), from a user call, with another payload, and
+  with a signature for another action. Then accepted; it returns nonce 0 and the key ID, and the nonce
+  becomes 1. The same signature replayed is refused.
+- Across addresses: bob and carol bind the same key, and bob's signature is refused for carol. Carol's
+  nonce does not move.
+- Rotate: refused with a zero signature, with a signature for another action, with a signature for another
+  new key, and with a truncated signature. Then accepted when submitted by an unrelated account. Afterwards
+  the old key's signature is refused, and the new key's is accepted.
+- Revoke: refused with the old key and with a zero signature. Then accepted, after which Authorize, Rotate,
+  Revoke and a fresh valid Bind for the address are all refused (tombstone).
+- SLH-DSA-SHA2-128f bind and authorize. A 128f signature under the 128s parameter set is refused.
+- Malformed inputs: 31- and 33-byte and nil keys, wrong signature lengths, an unknown parameter set, an
+  invalid address, a non-lower-case address, an oversized payload, and malformed base64 in the Digest helpers.
+- Render pages.
+
+**`r/pqvault`** (1 scenario test):
+- Deposit: refused without an active pqid key, from a realm caller, with another denom, with mixed coins,
+  and with nothing sent.
+- Two owners, so that balance limits are per owner.
+- Withdrawal refused when the owner calls it without a signature, with a zero signature, or with the valid
+  signature but another recipient or amount. Refused for zero and negative amounts, for more than the
+  owner's balance (even when the vault holds more), and for invalid or upper-case addresses. After all of
+  these, the balances, the recipient's coins and the nonce are unchanged.
+- A valid withdrawal submitted by a third party moves coins through the banker. The same withdrawal
+  replayed is refused, and pqid refuses its signature when another realm presents it.
+- After a rotation, the old key's withdrawal is refused and the new key's succeeds. The other owner's
+  balance and nonce are untouched.
+
+**End to end** on gnodev ([docs/e2e-gnodev.md](docs/e2e-gnodev.md)): keygen, bind, deposit. The owner's
+account-key-only withdrawal is refused on chain, in a block. A signed withdrawal from a relayer delivers
+the coins to a fresh address. Rotate, and the old key's withdrawal is refused on chain. The new key's
+withdrawal succeeds. Malformed base64 is refused by the VM keeper before the realm runs.
+
+What the tests do not cover:
+- The `gno test` runs share realm state between tests and cannot show a real state revert. "State
+  unchanged after a failure" holds because every check, including verification, runs before any write.
+  The on-chain revert is shown only by the gnodev run.
+- Malformed base64 in a transaction argument cannot be tested in `gno test`, because the keeper decodes it
+  outside the VM.
+
+## Measured numbers
+
+**`gno test`** (`gno test -v -run TestGas ./p/slhdsa`). Each figure is the gas of a test that decodes one hex
+vector and calls `Verify`, minus a baseline test doing the same work without the call:
+
+| | message | context | test gas | decode-only baseline | **gas per verify** |
+|---|---|---|---|---|---|
+| SLH-DSA-SHA2-128s | 33 B | empty | 160,466,774 | 121,596,407 | **≈ 38.9 M** |
+| SLH-DSA-SHA2-128f | 3,775 B | 189 B | 448,951,552 | 339,223,636 | **≈ 109.7 M** |
+
+On four CIRCL 128s vectors, the cost ranged from 38.9 M (33-byte message) to 41.2 M (1,000-byte message,
+255-byte context), measured the same way. Most of the cost is interpreter work around about 2,100 SHA-256
+calls. Hashing WOTS+ chains and Merkle paths in one reusable buffer cut it from about 80 M to 39 M.
+
+**gnodev** (GAS USED from gnokey, Gno v1.8.1, 128s keys; [docs/e2e-gnodev.md](docs/e2e-gnodev.md)):
+
+| transaction | recorded run | all logged runs |
+|---|---|---|
+| `pqid.Bind` | 48,703,823 | 47.0 M - 49.2 M |
+| `pqvault.Deposit` | 6,209,859 | 6.2 M |
+| `pqvault.Withdraw` (one `Authorize`) | 54,269,401 / 54,549,324 | 52.9 M - 55.4 M |
+| `pqid.Rotate` | 50,172,276 | 49.3 M - 50.8 M |
+| failed `Withdraw` (bad signature, in a block) | 49,167,861 / 49,596,858 | |
+| `addpkg` of a copy of `p/slhdsa` (228 KB) | 272,517,862, storage delta 22,617 bytes | one run |
+
+Gas varies between keys and signatures because WOTS+ chain lengths depend on the signed values. Gno
+v1.8.1's default block gas limit is 3,000,000,000; gnodev's is 10,000,000,000. Signatures arrive as `[]byte`
+arguments, which the keeper base64-decodes natively. Decoding the same 7,856 bytes in Gno costs about 52 M
+gas (`gno test`), more than the verification itself. Deploy gas and storage deposit for the two realms
+were not measured: after an `addpkg` of a new path, gnodev reloaded the node and the replay broke the run
+(details in the e2e record).
+
+## Limits and open risks
+
+- **Not audited.** The conformance claims rest on the tests above. Verification handles only public data,
+  so no attempt at constant time is made.
+- **Verification only.** Keys and signatures are made off chain (pqsign uses CIRCL). Two parameter sets,
+  both SHA2 category 1. The SHAKE sets and the 192/256-bit sets are not implemented: the latter need
+  SHA-512, which Gno does not have.
+- **Losing the post-quantum key locks the vault funds for good.** The same happens after a Revoke, or
+  after rotating to a key you do not hold: Rotate requires no proof of possession for the new key. No
+  recovery path exists by design.
+- **Revoke is permanent.** A revoked address can never bind again, so an attacker who later breaks the
+  account key cannot bind their own key. The cost is that the address can never use pqid again.
+- **One nonce per address across all realms.** Two signatures prepared at the same nonce, for two realms or
+  two withdrawals, cannot both be used. The second must be re-signed.
+- **Signatures are not bound to a deadline or block height.** An unused signature stays valid until the
+  nonce moves.
+- **Failed attempts cost the submitter about 49 M gas.** The cost lands on whoever submits a bad
+  signature, not on the owner.
+- **Trust in the calling realm.** `Authorize` proves that the key signed this payload for this realm. What
+  the payload means is the calling realm's business. A realm that signs ambiguous payloads, or acts without
+  checking the result, is not protected.
+- **The Render gas figures are static text** from the gnodev runs, not live measurements.
+- **Untested on a public network.** Interrealm rules were checked against v1.8.1 (`gno test` and gnodev),
+  not against a live testnet node.
+
+## Regenerating test data
+
+Signed realm fixtures (deterministic, so the output is identical on every run):
+
+```sh
+cd tools/fixturegen && go run . -root ../..        # add -ns <namespace> after a rename
+```
+
+CIRCL vectors for `p/slhdsa`:
+
+```sh
+cd tools/vecgen && go run . -out ../../p/slhdsa/vectors_test.gno
+```
+
+NIST ACVP vectors. The JSON files are about 30 MB each and are not committed. The committed files were
+made from ACVP-Server commit `c719d09ba78c58c8a2083f0967c23fafb2e088bc`:
 
 ```sh
 mkdir -p acvp-data && cd acvp-data
@@ -109,80 +322,19 @@ go run . -in ../../acvp-data -pkg conformance -param SLH-DSA-SHA2-128f -var acvp
   -out ../../conformance/slhdsa/acvp128f_vectors_test.gno -commit c719d09ba78c58c8a2083f0967c23fafb2e088bc
 ```
 
-The verdicts come from `expectedResults.json`. `internalProjection.json` is
-read only for the failure-reason labels.
+The verdicts come from `expectedResults.json`. `internalProjection.json` is read only for the failure-reason
+labels. The two ACVP cases kept in `p/slhdsa/acvp_sample_test.gno` (128s tgId 19 tcId 258, 128f tgId 1
+tcId 1) are verbatim copies of entries in those files.
 
-CIRCL vectors (deterministic, so the output is the same on every run):
+## Differences from docs/design.md
 
-```sh
-cd tools/vecgen && go run . -out ../../p/slhdsa/vectors_test.gno
-```
-
-`vecgen` uses `github.com/cloudflare/circl/sign/slhdsa` v1.6.5 as a black-box
-oracle. Keys come from a fixed SHA-256 counter stream and signatures use
-deterministic signing. Each vector is checked with CIRCL's `Verify` before it is
-written.
-
-## Gas
-
-Measured with `gno test -v -run TestGas ./p/slhdsa` (Gno v1.8.1). Each test
-prints a `--- GAS:` line. `TestGasVerify` decodes one hex vector and calls
-`Verify` once. `TestGasDecodeOnly` does the same work without the `Verify`
-call, and is the baseline that gets subtracted.
-
-| | message | context | test gas | decode-only baseline | **gas per verify** |
-|---|---|---|---|---|---|
-| SLH-DSA-SHA2-128s | 33 B | empty | 160,468,390 | 121,596,407 | **≈ 38.9 M** |
-| SLH-DSA-SHA2-128f | 3,775 B | 189 B | 448,953,168 | 339,223,636 | **≈ 109.7 M** |
-
-The empty test (`TestGasEmpty`) costs about 0.35-0.6 M, which is negligible
-here. The decode-only baseline is the one subtracted: hex-decoding a vector
-inside the VM costs more than verifying it. The figures are identical from run
-to run.
-
-Each figure is for **one** signature. Cost varies a little between signatures
-(WOTS+ chain lengths depend on the signed values) and grows slowly with message
-length. In one-off measurements on four of the CIRCL 128s vectors (same method),
-it ranged from 38.9 M (33-byte message) to 41.2 M (1,000-byte message,
-255-byte context). The two rows above are not directly comparable, because the
-128f row uses a much longer message.
-
-The cost is mostly interpreter work around the hashes, not SHA-256 itself. A
-bare loop of 2,000 native `sha256.Sum256` calls on 102-byte inputs costs about
-8.6 M gas, while 128s verification needs on average about 2,100 hash calls,
-around 1,850 of them WOTS+ chain steps. `chain` and the Merkle-path loop write
-the address and running value straight into one reusable hash-input buffer
-instead of calling the generic tweakable hash at every step. That cut the 128s
-cost from about 80 M to 39 M gas. Both loops are tested against the literal
-pseudocode.
-
-For reference, Gno v1.8.1's default block gas limit is 3,000,000,000 (`tm2`
-`MaxBlockMaxGas`), and so is `vm.DefaultQueryMaxGas`.
-
-## Limits
-
-- **Verification only.** Signing and key generation have to be done off-chain,
-  for example with CIRCL.
-- **Two parameter sets**, both SHA2 category 1: SLH-DSA-SHA2-128s and -128f.
-  The SHAKE sets and the 192/256-bit sets are not implemented. The 192/256-bit
-  SHA2 sets would need SHA-512 for H_msg, H and T_l, and Gno has no SHA-512.
-  `newParams` refuses (panics on) any set with n ≠ 16. The pure
-  and internal interfaces are supported; pre-hash HashSLH-DSA is not.
-- **The package directory is too large to deploy as it stands.** `gno`'s
-  `addpkg` uploads `_test.gno` files with the package (`MPUserAll`). The
-  embedded vectors take about 2 MB: `acvp128f_vectors_test.gno` is 1.17 MB,
-  `acvp_vectors_test.gno` 0.69 MB and `vectors_test.gno` 0.12 MB. Gno
-  v1.8.1's default `MaxTxBytes` is 1 MB. Before deploying, the vector files
-  (at least the 128f ACVP file) have to be moved out of the deployed
-  directory, or the package deployed without them.
-- **Gas measured with `gno test` only.** The package has not yet been deployed
-  or called in a transaction on a Gno chain. Real transactions add the cost of
-  receiving the 7.8 KB signature as an argument, plus storage and transaction
-  overhead.
-- **Not audited.** Conformance claims rest only on the tests above: 56 NIST
-  ACVP cases (28 per parameter set), 7 cross-implementation vectors and the
-  negative tests. Verification handles only public data, so the code makes no
-  attempt at constant time.
+- `Bind` and `Rotate` take an explicit parameter-set argument, and the parameter set is part of the signed
+  payload.
+- The message has an explicit caller-realm field: empty, except for `authorize`.
+- `Authorize` returns the consumed nonce and the key ID (the vault shows the key ID in its history).
+- `Authorize` refuses calls from users and from ephemeral `/e/` realms.
+- The Digest helpers return the full message to sign (base64), not a hash. SLH-DSA hashes internally.
+- The vault holds ugnot only.
 
 ## License
 
