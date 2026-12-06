@@ -52,9 +52,6 @@ func newRing(n int) *cell {
 }
 
 func logEvent(action, id, caller string, nonce uint64, key string) {
-	if lastEvent == nil {
-		lastEvent = newRing(maxEvents)
-	}
 	lastEvent = lastEvent.next
 	lastEvent.e = event{height: runtime.ChainHeight(), action: action, id: id, caller: caller, nonce: nonce, key: key}
 	lastEvent.used = true
@@ -63,9 +60,6 @@ func logEvent(action, id, caller string, nonce uint64, key string) {
 
 // recentEvents returns the logged events, newest first.
 func recentEvents() []event {
-	if lastEvent == nil {
-		return nil
-	}
 	var out []event
 	for c, i := lastEvent.next, 0; i < maxEvents; c, i = c.next, i+1 {
 		if c.used {

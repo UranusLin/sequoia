@@ -66,6 +66,9 @@ var (
 func init(cur realm) {
 	selfPath = cur.PkgPath()
 	records = avl.NewTree()
+	// Made here, so the deployer pays its storage (about 40 KB), not the
+	// first caller, whose deposit cap (a relayer's) it would exceed.
+	lastEvent = newRing(maxEvents)
 }
 
 // Bind creates the address-bound identity of the calling address. It must be

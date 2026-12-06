@@ -40,6 +40,16 @@ func init(cur realm) {
 	selfPath = cur.PkgPath()
 	selfAddr = cur.Address()
 	balances = avl.NewTree()
+	// The history ring is made here, so the deployer pays its storage, not
+	// the first depositor.
+	first := &cell{}
+	c := first
+	for i := 1; i < maxHistory; i++ {
+		c.next = &cell{}
+		c = c.next
+	}
+	c.next = first
+	lastEntry = c
 }
 
 // Deposit credits the ugnot sent with this call to identity id, which must
@@ -176,16 +186,6 @@ type cell struct {
 var lastEntry *cell // the cell written last; lastEntry.next is the oldest
 
 func logEntry(kind, id string, other address, amount int64, key string, nonce uint64) {
-	if lastEntry == nil {
-		first := &cell{}
-		c := first
-		for i := 1; i < maxHistory; i++ {
-			c.next = &cell{}
-			c = c.next
-		}
-		c.next = first
-		lastEntry = c
-	}
 	lastEntry = lastEntry.next
 	lastEntry.e = entry{height: runtime.ChainHeight(), kind: kind, id: id, other: other, amount: amount, key: key, nonce: nonce}
 	lastEntry.used = true
@@ -193,9 +193,6 @@ func logEntry(kind, id string, other address, amount int64, key string, nonce ui
 
 // recentEntries returns the history, newest first.
 func recentEntries() []entry {
-	if lastEntry == nil {
-		return nil
-	}
 	var out []entry
 	for c, i := lastEntry.next, 0; i < maxHistory; c, i = c.next, i+1 {
 		if c.used {
