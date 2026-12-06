@@ -84,8 +84,7 @@ func renderIdentity(id string) string {
 
 func writeHistory(b *strings.Builder, only string) {
 	n := 0
-	for i := len(history) - 1; i >= 0; i-- {
-		e := history[i]
+	for _, e := range recentEntries() {
 		if only != "" && e.id != only {
 			continue
 		}

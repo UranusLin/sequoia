@@ -73,6 +73,7 @@ mutant $P 's/if !caller.IsUserCall\(\) \{\n\t\tpanic\("pqid: Bind/if false {\n\t
 mutant $P 's/rec.keys.Set\(epochKey\(rec.epoch\), \&pastKey\{paramSet: rec.paramSet, pk: rec.pk,/rec.keys.Set(epochKey(rec.epoch), \&pastKey{paramSet: newParamSet, pk: newPk,/' ./r/pqid "pqid: key history records the new key, not the replaced one"
 mutant $P 's/return nonce, rec.epoch, keyID/return nonce, 0, keyID/' ./r/pqid "pqid: Authorize reports the wrong epoch"
 mutant $M 's/return id\[:13\] \+ "..." \+ id\[len\(id\)-6:\]/return id[:10] + "..." + id[len(id)-4:]/' ./r/pqid "pqid: short (7+4 hex) ID abbreviation"
+mutant r/pqid/render.gno 's/\tlastEvent = lastEvent.next\n//' ./r/pqid "pqid: activity log keeps one event"
 V=r/pqvault/pqvault.gno
 mutant $V 's/if to == selfAddr \{/if false \&\& to == selfAddr {/' ./r/pqvault "pqvault: withdraw to the vault itself"
 mutant $V 's/if !pqid.IsActive\(id\) \{/if false \&\& !pqid.IsActive(id) {/' ./r/pqvault "pqvault: deposit to an inactive identity"

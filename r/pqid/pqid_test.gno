@@ -558,6 +558,27 @@ func TestRender(t *testing.T) {
 	uassert.True(t, strings.Contains(home, "| ["+ShortID(first)+"](/r/slhgno/pqid:"+first+") | standalone |"), "abbreviated row")
 }
 
+// TestEventRing: the activity log keeps the latest maxEvents events, newest
+// first, and each call writes one cell (the ring replaced a slice that was
+// rewritten whole on every call).
+func TestEventRing(t *testing.T) {
+	before := nEvents
+	for i := 0; i < maxEvents+7; i++ {
+		logEvent("test", "pq1x", "", uint64(i), "k")
+	}
+	got := recentEvents()
+	uassert.Equal(t, maxEvents, len(got))
+	uassert.Equal(t, uint64(maxEvents+6), got[0].nonce)
+	uassert.Equal(t, uint64(7), got[maxEvents-1].nonce)
+	uassert.Equal(t, before+maxEvents+7, nEvents)
+	// The ring is a cycle of exactly maxEvents cells.
+	c, n := lastEvent.next, 1
+	for ; c != lastEvent; c = c.next {
+		n++
+	}
+	uassert.Equal(t, maxEvents, n)
+}
+
 // TestChainIDIsSigned checks that the chain ID in the message is the live
 // one: under chain ID "other-chain" the realm encodes exactly the message
 // of the alice_bind_wrong_chain fixture (which "dev" rejects above).

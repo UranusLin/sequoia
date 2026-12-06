@@ -164,15 +164,48 @@ type entry struct {
 
 const maxHistory = 30
 
-var history []entry // oldest first
+// The history is a ring of maxHistory cells linked in a cycle, made once, so
+// each call overwrites one cell instead of rewriting a whole slice (as
+// r/pqid's activity log; see docs/e2e-gnodev.md, "Gas growth").
+type cell struct {
+	e    entry
+	used bool
+	next *cell
+}
+
+var lastEntry *cell // the cell written last; lastEntry.next is the oldest
 
 func logEntry(kind, id string, other address, amount int64, key string, nonce uint64) {
-	e := entry{height: runtime.ChainHeight(), kind: kind, id: id, other: other, amount: amount, key: key, nonce: nonce}
-	if len(history) >= maxHistory {
-		history = append(history[1:], e)
-		return
+	if lastEntry == nil {
+		first := &cell{}
+		c := first
+		for i := 1; i < maxHistory; i++ {
+			c.next = &cell{}
+			c = c.next
+		}
+		c.next = first
+		lastEntry = c
 	}
-	history = append(history, e)
+	lastEntry = lastEntry.next
+	lastEntry.e = entry{height: runtime.ChainHeight(), kind: kind, id: id, other: other, amount: amount, key: key, nonce: nonce}
+	lastEntry.used = true
+}
+
+// recentEntries returns the history, newest first.
+func recentEntries() []entry {
+	if lastEntry == nil {
+		return nil
+	}
+	var out []entry
+	for c, i := lastEntry.next, 0; i < maxHistory; c, i = c.next, i+1 {
+		if c.used {
+			out = append(out, c.e)
+		}
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out
 }
 
 func quote(s string) string {

@@ -24,15 +24,58 @@ const (
 	maxRealms = 50 // realms listed on an identity page
 )
 
-var events []event // oldest first, at most maxEvents
+// The log is a ring of maxEvents cells linked in a cycle, made once. Each
+// call overwrites one cell, so logging costs the same however many events
+// came before. (It was a slice of up to maxEvents values, rewritten whole on
+// every call: about 150 k gas more per entry, 4.4 M at 30 entries, on every
+// Register, Rotate and Authorize; see docs/e2e-gnodev.md, "Gas growth".)
+type cell struct {
+	e    event
+	used bool
+	next *cell
+}
+
+var (
+	lastEvent *cell // the cell written last; lastEvent.next is the oldest
+	nEvents   int   // events logged so far
+)
+
+func newRing(n int) *cell {
+	first := &cell{}
+	c := first
+	for i := 1; i < n; i++ {
+		c.next = &cell{}
+		c = c.next
+	}
+	c.next = first
+	return c // the last cell, so the first write goes to first
+}
 
 func logEvent(action, id, caller string, nonce uint64, key string) {
-	e := event{height: runtime.ChainHeight(), action: action, id: id, caller: caller, nonce: nonce, key: key}
-	if len(events) >= maxEvents {
-		events = append(events[1:], e)
-		return
+	if lastEvent == nil {
+		lastEvent = newRing(maxEvents)
 	}
-	events = append(events, e)
+	lastEvent = lastEvent.next
+	lastEvent.e = event{height: runtime.ChainHeight(), action: action, id: id, caller: caller, nonce: nonce, key: key}
+	lastEvent.used = true
+	nEvents++
+}
+
+// recentEvents returns the logged events, newest first.
+func recentEvents() []event {
+	if lastEvent == nil {
+		return nil
+	}
+	var out []event
+	for c, i := lastEvent.next, 0; i < maxEvents; c, i = c.next, i+1 {
+		if c.used {
+			out = append(out, c.e)
+		}
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out
 }
 
 const irreversible = "**Irreversible:** losing the post-quantum key, or revoking it, ends the identity for good. " +
@@ -179,8 +222,7 @@ func renderIdentity(id string) string {
 
 func writeEvents(b *strings.Builder, only string) {
 	n := 0
-	for i := len(events) - 1; i >= 0; i-- {
-		e := events[i]
+	for _, e := range recentEvents() {
 		if only != "" && e.id != only {
 			continue
 		}
