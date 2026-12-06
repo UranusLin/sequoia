@@ -21,6 +21,9 @@ a key with no account at all, whose transactions anyone (a relayer) can submit.
 | `tools/fixturegen` | Go: signed test fixtures for every realm (CIRCL), with an independent message encoder |
 | `tools/mutants.sh` | breaks each security check once and requires a failing test |
 | `tools/e2e/gnodev-e2e.sh` | end-to-end run on gnodev ([record](docs/e2e-gnodev.md)) |
+| `tools/deploy.sh` | deploy everything to a network from a gnokey key: address namespace, dependency order, waits for parked packages, idempotent, `--dry-run` ([docs](docs/deploy.md)) |
+| `tools/e2e/deploy-inert.sh` | `deploy.sh` against a local gnoland that parks packages for an approver, with a scripted approver |
+| `tools/smoke.sh` | post-deploy check: register and post through the relayer, `pqsign verify` |
 | `tools/e2e/deploy-cost.sh` | `addpkg` gas and storage of every package on a plain gnoland node |
 | `relayer/` | Go HTTP service that submits allowlisted pre-signed calls and pays the gas, with proof of work for `Register`; `relayer/cmd/funder`, the demo funder ([docs](docs/relayer.md)) |
 | `tools/e2e/relayer-e2e.sh` | end-to-end run of the relayer on gnodev |
@@ -148,11 +151,12 @@ gno test ./...                      # all nine Gno packages
 (cd relayer && go test -race ./...)
 gno fmt -diff ./p/... ./r/... ./conformance/...
 gno lint ./p/... ./r/... ./conformance/...
-tools/mutants.sh                    # 98 deliberate breaks, each must fail a test (needs the files committed)
+tools/mutants.sh                    # 114 deliberate breaks, each must fail a test (needs the files committed)
 tools/e2e/gnodev-e2e.sh 2>&1 | tee .scratch/e2e.log            # local chain, see docs/e2e-gnodev.md
 tools/e2e/relayer-e2e.sh 2>&1 | tee .scratch/relayer-e2e.log   # the relayer and the funder, see docs/relayer.md
 tools/gas-growth.sh 1000            # gas as the realms fill up (about 4 minutes)
 tools/dev-stack.sh; (cd web && pnpm test && pnpm e2e:live)     # the website, see docs/web.md
+tools/e2e/deploy-inert.sh           # deploy.sh against a local gnoland that parks packages (docs/deploy.md)
 ```
 
 ### pqsign
@@ -187,26 +191,25 @@ the identity.
 
 ### Deploying
 
-Module paths use the placeholder namespace `slhgno`; `tools/rename-ns.sh <namespace>` rewrites them and
-regenerates the fixtures; it also rewrites `NS=` in the scripts. Checked in this round in a scratch clone
-with `longername42`: all nine Gno packages pass there (the website is not rewritten; it takes realm paths
-from `VITE_REALM_*`). Deploy order: `p/slhdsa`, `r/pqid`, then the others (`p/pqadmin` before
-`r/pqconfig`). Deploy `r/pqconfig` from the account that will choose its first admin: only that account may
-call `Init(<pqid ID>)`, once, and the ID must already be active in pqid. `r/pqid` and `r/pqvault` make their
-30-cell activity rings in `init`, so their deploy stores more than in the table below (pqid's ring is about
-40 KB, measured when it was still made by the first call; not re-measured at deploy). Package directories
-as `addpkg` uploaded them at `2709afd` (tests included) were 16-504 KB, all under the 1 MB limit; without
-test files 12-44 KB.
+`tools/deploy.sh <chain-id> <rpc-url> <key-name>` deploys the packages, demo identities, `pqconfig.Init` and
+a demo council under the deployer's address namespace (`gno.land/{p,r}/<g1 address>/...`, which needs no
+registration), waits while a chain's package approver has a package parked, resumes where it stopped, and
+writes `deployments/<chain-id>.json`. Proven on local `gnoland` nodes only (one that parks packages); a
+first deploy cost 31.3 GNOT there, almost all storage deposit, and the Onyx estimate is about 31 GNOT
+(56 GNOT must be on the account). Commands for Onyx, the services behind an existing reverse proxy, the
+website build and the smoke test: [docs/deploy.md](docs/deploy.md). `tools/rename-ns.sh <namespace>`
+rewrites module paths by hand (the deploy script runs it in a scratch copy). Deploy `r/pqconfig` from the
+account that will choose its first admin: only that account may call `Init(<pqid ID>)`, once.
 
 ## What the tests show
 
-40 Gno tests in nine packages, 13 Go tests for pqsign, 37 for the relayer module (relayer, funder, and
-the shared `guard` and `gnochain` packages; also under `-race`), 52 website unit tests and 8 live
+40 Gno tests in nine packages, 15 Go tests for pqsign, 54 for the relayer module (relayer, funder, and
+the shared `guard` and `gnochain` packages; also under `-race`), 58 website unit tests and 9 live
 Playwright tests against the dev stack (plus one against the offline preview). Realm signatures are real:
 `tools/fixturegen` makes them with CIRCL from deterministic keys, and regenerating them gives identical
 files. Each fixture records the message it signed, and the tests check that the realm's Digest helper
 returns exactly those bytes. `tools/mutants.sh` disables or weakens each security check below, one at a
-time (66 in Gno, 26 in Go, 6 in the website's TypeScript), and requires a test to fail.
+time (66 in Gno, 39 in Go, 9 in the website's TypeScript), and requires a test to fail.
 
 **`p/slhdsa`** (15 tests):
 - One valid NIST ACVP case per parameter set, plus the same case with the last bit flipped.
@@ -438,7 +441,7 @@ The extra gas with test files comes from parsing the signed fixtures; the stored
 
 ## Review history
 
-Three independent reviews have read the code. Details and the test for each change are in
+Four independent reviews have read the code. Details and the test for each change are in
 [docs/design.md](docs/design.md#review-history).
 
 - **First review** (after round one), low and medium findings. Changes: `Bind` refuses session keys;
@@ -449,6 +452,13 @@ Three independent reviews have read the code. Details and the test for each chan
   proposals need a member's signature and members show as unconfirmed until they sign; pqadmin names the
   role in every payload, checks identities are active, can cancel an offer, and pqconfig's first admin is
   set by its deployer; standalone IDs keep the full 256-bit hash.
+- **Fourth review** (after round four): the realm and package code passed and is unchanged since. One
+  confirmed relayer issue: per-IP limiter memory and global-bucket drain (now IPv4 or IPv6 /64 keys, a
+  bounded table, the client's token before the cheap checks and the global token after them, trusted-proxy
+  CIDRs). Also: `pqsign sign` by allow-list; clients cap proof-of-work difficulty at 40 bits; the funder
+  tells "not broadcast" from "unknown" and can reconcile from the chain, and releases count against the
+  right day; a solved challenge survives a budget or queue refusal; the website solves the proof of work
+  before signing; the `p/pqadmin` trust boundary is stated. Deployment script, CSP and `vercel.json`.
 - **Third review** (after round three and the website), two confirmed issues. Changes: an admin offer is
   bound to the offering admin's epoch and key, numbered and expiring, so an offer signed with a stolen key
   dies when the owner rotates; pqsign prints the key a rotation binds and its `sign` needs the key's full
