@@ -305,7 +305,9 @@ fi
 council=$(awk -F'\t' '$1 == "call" && $2 == "council" { print $3 }' "$REC")
 cmd=(gnokey maketx call -pkgpath "$COUNCIL" -func NewCouncil -args "$A,$B" -args 2 -gas-fee "$(fee_for $CG)"
 	-gas-wanted $CG -broadcast -chainid "$CHAIN" -remote "$RPC" ${HOMEARGS[@]+"${HOMEARGS[@]}"} "$KEY")
-if [ -n "$council" ] && [ $NODE_UP = 1 ] && q vm/qrender "$COUNCIL:council/$council" | grep -q "${A:3:12}"; then
+# The council's page lists its members in full (a render is several lines: read it whole).
+council_has() { { gnokey query vm/qrender -data "$COUNCIL:council/$1" -remote "$RPC" 2>/dev/null || true; } | grep -q "\[$A\]"; }
+if [ -n "$council" ] && [ $NODE_UP = 1 ] && council_has "$council"; then
 	say "demo council $council: exists, skipped"
 elif [ $DRY = 1 ]; then
 	say "demo council: would create (2 of 2)"; show "${cmd[@]}"
