@@ -3,7 +3,7 @@
 // without the relayer.
 import { sha256 } from '@noble/hashes/sha2.js';
 import { fromUtf8, shortHex, toB64, toHex } from '../lib/bytes';
-import type { PowProgress } from '../lib/pow';
+import { powText, type PowProgress } from '../lib/pow';
 import { splitKeyPayload } from '../lib/message';
 import { useElapsed, type CallState } from '../state/useCall';
 import { NodeDownError, RelayError, type RelayCall } from '../chain/types';
@@ -220,11 +220,9 @@ function KeyBound({ payload, action }: { payload: Uint8Array; action: string }) 
 
 /** Honest progress: hashes tried and rate, and the expected count; a geometric search has no percentage. */
 function PowLine({ p }: { p: PowProgress }) {
-  const rate = p.ms > 0 ? Math.round((p.tried / p.ms) * 1000) : 0;
   return (
     <span className="flow-detail mono" data-testid="pow-progress">
-      {p.bits} bits (about {fmt(2 ** p.bits)} hashes on average) · {fmt(p.tried)} tried
-      {rate ? ` · ${fmt(rate)}/s` : ''} · {(p.ms / 1000).toFixed(1)} s{p.done ? ' · solved' : ''}
+      {powText(p)}
     </span>
   );
 }

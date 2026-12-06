@@ -27,7 +27,7 @@ import { Code, Id, Note, Plate } from '../components/ui';
 import { goString } from '../lib/message';
 import { fromB64, toHex, utf8 } from '../lib/bytes';
 import { workerPow } from '../crypto/signer';
-import type { PowChallenge, PowProgress } from '../lib/pow';
+import { powText, type PowChallenge, type PowProgress } from '../lib/pow';
 import { workerKeygen } from '../crypto/signer';
 import { standaloneId, PARAM_128S } from '../lib/ids';
 import { keyValues, parseCouncil, parseNotary, type Attestation, type CouncilView } from '../lib/render';
@@ -234,9 +234,7 @@ export function Vault() {
               </button>
               {fund.pow && (
                 <span className="small mono" data-testid="fund-pow">
-                  proof of work: {fund.pow.bits} bits (about {fmt(2 ** fund.pow.bits)} hashes on average),{' '}
-                  {fmt(fund.pow.tried)} tried in {(fund.pow.ms / 1000).toFixed(1)} s
-                  {fund.pow.done ? ', solved' : ''}
+                  proof of work: {powText(fund.pow)}
                 </span>
               )}
               {fund.ok && (

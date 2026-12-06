@@ -64,3 +64,14 @@ export function solve(
   }
   throw new Error('no solution');
 }
+
+const fmt = (n: number) => n.toLocaleString('en-US');
+
+/** Honest progress text: bits, the expected count, hashes tried, rate and time; no percentage. */
+export function powText(p: PowProgress): string {
+  const rate = p.ms > 0 ? Math.round((p.tried / p.ms) * 1000) : 0;
+  return (
+    `${p.bits} bits (about ${fmt(2 ** p.bits)} hashes on average) · ${fmt(p.tried)} tried` +
+    `${rate ? ` · ${fmt(rate)}/s` : ''} · ${(p.ms / 1000).toFixed(1)} s${p.done ? ' · solved' : ''}`
+  );
+}

@@ -113,9 +113,11 @@ func (c *Config) AddRealm(name string, getenv func(string) string) {
 }
 
 // DefaultPoWBits is the default proof-of-work difficulty for Register:
-// leading zero bits of SHA-256, about 2^bits hashes on average. Measured in
-// headless Chromium (docs/relayer.md), it takes a browser a few seconds.
-const DefaultPoWBits = 20
+// leading zero bits of SHA-256, 2^21 (about 2.1 million) hashes on average.
+// The website's worker does about 460,000 hashes a second in headless
+// Chromium on an Apple Silicon laptop (docs/relayer.md): about 4.6 s on
+// average, 3.2 s median; pqsign in Go takes well under a second.
+const DefaultPoWBits = 21
 
 type env struct {
 	get func(string) string

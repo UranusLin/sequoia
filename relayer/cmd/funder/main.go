@@ -60,7 +60,7 @@ type Config struct {
 }
 
 // DefaultPoWBits matches the relayer's Register default.
-const DefaultPoWBits = 20
+const DefaultPoWBits = 21
 
 func LoadConfig(getenv func(string) string) (Config, error) {
 	var bad []string
