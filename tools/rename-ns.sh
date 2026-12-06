@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Rename the placeholder namespace "slhgno" (gno.land/p/slhgno/..., gno.land/r/slhgno/...)
+# everywhere, then regenerate the signed realm test fixtures, whose messages
+# contain the realm paths.
+#
+#   tools/rename-ns.sh <new-namespace>
+#
+# Then run the tests (see README.md). The namespace must be a valid path
+# element for your deployer (on gno.land: your registered user name).
+set -euo pipefail
+
+NEW=${1:?usage: tools/rename-ns.sh <new-namespace>}
+[[ $NEW =~ ^[a-z][a-z0-9_]*$ ]] || { echo "invalid namespace: $NEW" >&2; exit 1; }
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+
+git grep -lz 'slhgno' -- '*.gno' '*.toml' '*.go' '*.sh' '*.md' ':!tools/rename-ns.sh' |
+	xargs -0 perl -pi -e "s{gno\.land/([pr])/slhgno/}{gno.land/\$1/$NEW/}g; s{/r/slhgno/}{/r/$NEW/}g; s{\"slhgno\"}{\"$NEW\"}g"
+
+(cd tools/fixturegen && go run . -root ../.. -ns "$NEW")
+echo "namespace is now $NEW"

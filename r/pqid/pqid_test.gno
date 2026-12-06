@@ -11,16 +11,16 @@ import (
 // a change to encodeMessage cannot go unnoticed even if the fixtures are
 // regenerated along with it.
 func TestEncodeMessage(t *testing.T) {
+	uassert.Equal(t, pqidPath, selfPath)
 	got := encodeMessage("act", "gno.land/r/x", address("g1a"), 0x0102030405060708, []byte("p|q"))
 	want := "\x00\x00\x00\x03dev" +
-		"\x00\x00\x00\x16gno.land/r/slhgno/pqid" +
+		"\x00\x00\x00" + string([]byte{byte(len(pqidPath))}) + pqidPath +
 		"\x00\x00\x00\x03act" +
 		"\x00\x00\x00\x0cgno.land/r/x" +
 		"\x00\x00\x00\x03g1a" +
 		"\x01\x02\x03\x04\x05\x06\x07\x08" +
 		"\x00\x00\x00\x03p|q"
 	uassert.Equal(t, want, string(got))
-	uassert.Equal(t, pqidPath, selfPath)
 
 	// Moving bytes between adjacent fields changes the encoding.
 	a := encodeMessage("authorize", "gno.land/r/ab", alice, 1, []byte("c"))

@@ -6,9 +6,9 @@ import (
 )
 
 func TestParseMessage(t *testing.T) {
-	// The TestEncodeMessage vector from r/pqid/pqid_test.gno.
+	// Same layout as TestEncodeMessage in r/pqid/pqid_test.gno.
 	b := []byte("\x00\x00\x00\x03dev" +
-		"\x00\x00\x00\x16gno.land/r/slhgno/pqid" +
+		"\x00\x00\x00\x12gno.land/r/ns/pqid" +
 		"\x00\x00\x00\x03act" +
 		"\x00\x00\x00\x0cgno.land/r/x" +
 		"\x00\x00\x00\x03g1a" +
@@ -18,7 +18,7 @@ func TestParseMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.chainID != "dev" || m.realm != "gno.land/r/slhgno/pqid" || m.action != "act" || m.caller != "gno.land/r/x" ||
+	if m.chainID != "dev" || m.realm != "gno.land/r/ns/pqid" || m.action != "act" || m.caller != "gno.land/r/x" ||
 		m.addr != "g1a" || m.nonce != 0x0102030405060708 || string(m.payload) != "p|q" {
 		t.Fatalf("parsed %+v", m)
 	}
