@@ -10,11 +10,14 @@
 //
 // From then on only the current post-quantum key can rotate or revoke the
 // identity or authorise anything. Every signed message is domain-separated
-// by chain ID, this realm's path, the action, the calling realm, the ID, a
-// nonce and a deadline (block height); see encodeMessage. Nonces are kept per
-// (identity, calling realm), plus one counter for the registry's own actions,
-// so activity in one realm never invalidates a signature prepared for
-// another. Failure always panics, so the transaction reverts and nonces move
+// by chain ID, this realm's path, the action, the calling realm, the ID, the
+// identity's epoch (rotation counter) and current key, a nonce and a deadline
+// (block height); see encodeMessage. Nonces are kept per (identity, calling
+// realm), plus one counter for the registry's own actions, so activity in one
+// realm never invalidates a signature prepared for another. A rotation
+// invalidates every signature made before it, because the epoch is signed
+// and only ever grows. Deadlines may be at most MaxDeadlineWindow blocks
+// ahead. Failure always panics, so the transaction reverts and nonces move
 // only on success.
 package pqid
 
@@ -32,12 +35,12 @@ type record struct {
 	paramSet  string
 	pk        []byte
 	nonce     uint64    // registry counter: next nonce for rotate and revoke
+	epoch     uint64    // number of rotations; signed in every message, never decreases
 	realms    *avl.Tree // caller realm path -> uint64, next Authorize nonce
 	createdAt int64
 	updatedAt int64
 	uses      uint64 // successful Authorize calls
-	rotations int
-	revoked   bool // permanent tombstone
+	revoked   bool   // permanent tombstone
 }
 
 var (
@@ -95,7 +98,7 @@ func create(kind, id, action, paramSet string, pk []byte, deadline int64, sig []
 		}
 		panic("pqid: " + id + " already has a key; use Rotate")
 	}
-	msg := encodeMessage(action, "", id, 0, deadline, keyPayload(paramSet, pk))
+	msg := encodeMessage(action, "", id, 0, keyHash(pk), 0, deadline, keyPayload(paramSet, pk))
 	if !verify(paramSet, pk, msg, sig) {
 		panic("pqid: invalid proof-of-possession signature")
 	}
@@ -119,12 +122,14 @@ func create(kind, id, action, paramSet string, pk []byte, deadline int64, sig []
 	chain.Emit("PQCreate", "id", id, "kind", kind, "key", KeyID(pk), "param", paramSet)
 }
 
-// Rotate replaces the key of identity id with newPk. It needs two
-// signatures over the same fields (registry counter, deadline, new parameter
-// set and key): sig by the current key (action "rotate"), and newSig by the
-// new key (action "rotate-new"), which proves the new key is held, so an
-// identity cannot be rotated to a key nobody controls by mistake. Anyone may
-// submit it; the account key is neither needed nor sufficient.
+// Rotate replaces the key of identity id with newPk and increments the
+// identity's epoch. It needs two signatures over the same fields (epoch,
+// current key, registry counter, deadline, new parameter set and key): sig
+// by the current key (action "rotate"), and newSig by the new key (action
+// "rotate-new"), which proves the new key is held, so an identity cannot be
+// rotated to a key nobody controls by mistake. Anyone may submit it; the
+// account key is neither needed nor sufficient. Every signature made before
+// the rotation stops verifying, because it names the old epoch.
 func Rotate(cur realm, id string, newParamSet string, newPk []byte, deadline int64, sig []byte, newSig []byte) {
 	rec := mustActive(id)
 	checkKey(newParamSet, newPk)
@@ -135,19 +140,20 @@ func Rotate(cur realm, id string, newParamSet string, newPk []byte, deadline int
 	checkSigLen(newParamSet, newSig)
 	checkDeadline(deadline)
 	payload := keyPayload(newParamSet, newPk)
-	if !verify(rec.paramSet, rec.pk, encodeMessage(ActionRotate, "", id, rec.nonce, deadline, payload), sig) {
+	curKey := keyHash(rec.pk)
+	if !verify(rec.paramSet, rec.pk, encodeMessage(ActionRotate, "", id, rec.epoch, curKey, rec.nonce, deadline, payload), sig) {
 		panic("pqid: invalid signature by the current key")
 	}
-	if !verify(newParamSet, newPk, encodeMessage(ActionRotateNew, "", id, rec.nonce, deadline, payload), newSig) {
+	if !verify(newParamSet, newPk, encodeMessage(ActionRotateNew, "", id, rec.epoch, curKey, rec.nonce, deadline, payload), newSig) {
 		panic("pqid: invalid proof-of-possession signature by the new key")
 	}
 
 	used := rec.nonce
 	old := KeyID(rec.pk)
 	rec.nonce++
+	rec.epoch++
 	rec.paramSet = newParamSet
 	rec.pk = clone(newPk)
-	rec.rotations++
 	rec.updatedAt = runtime.ChainHeight()
 	nRotations++
 	logEvent(ActionRotate, id, "", used, KeyID(newPk))
@@ -163,7 +169,7 @@ func Revoke(cur realm, id string, deadline int64, sig []byte) {
 	rec := mustActive(id)
 	checkSigLen(rec.paramSet, sig)
 	checkDeadline(deadline)
-	if !verify(rec.paramSet, rec.pk, encodeMessage(ActionRevoke, "", id, rec.nonce, deadline, nil), sig) {
+	if !verify(rec.paramSet, rec.pk, encodeMessage(ActionRevoke, "", id, rec.epoch, keyHash(rec.pk), rec.nonce, deadline, nil), sig) {
 		panic("pqid: invalid signature by the current key")
 	}
 
@@ -178,8 +184,9 @@ func Revoke(cur realm, id string, deadline int64, sig []byte) {
 }
 
 // Authorize is the primitive for other realms. It checks that the current
-// key of identity id signed payload for the calling realm, at that realm's
-// next nonce for id, with a deadline not yet passed, and then increments that
+// key of identity id signed payload for the calling realm, in the identity's
+// current epoch, at that realm's next nonce for id, with a deadline not yet
+// passed and at most MaxDeadlineWindow blocks ahead, and then increments that
 // nonce. The calling realm's package path (cur.Previous().PkgPath()) is part
 // of the signed message and selects the nonce, so a signature made for one
 // realm is useless in any other and activity in one realm does not move
@@ -200,7 +207,7 @@ func Authorize(cur realm, id string, deadline int64, payload string, sig []byte)
 	checkSigLen(rec.paramSet, sig)
 	checkDeadline(deadline)
 	nonce := realmNonce(rec, callerPath)
-	msg := encodeMessage(ActionAuthorize, callerPath, id, nonce, deadline, []byte(payload))
+	msg := encodeMessage(ActionAuthorize, callerPath, id, rec.epoch, keyHash(rec.pk), nonce, deadline, []byte(payload))
 	if !verify(rec.paramSet, rec.pk, msg, sig) {
 		panic("pqid: invalid signature for " + callerPath)
 	}
@@ -266,6 +273,19 @@ func NonceOf(id string) uint64 {
 	return 0
 }
 
+// EpochOf returns the epoch of id: the number of rotations so far, which
+// every signature for id must carry.
+func EpochOf(id string) uint64 {
+	if rec, ok := records.Get(id).(*record); ok {
+		return rec.epoch
+	}
+	return 0
+}
+
+// DeadlineWindow returns MaxDeadlineWindow: a signature's deadline may be at
+// most this many blocks after the height at which it is used.
+func DeadlineWindow() int64 { return MaxDeadlineWindow }
+
 // RealmNonceOf returns the nonce the next Authorize signature of id for the
 // realm at callerRealm must carry.
 func RealmNonceOf(id string, callerRealm string) uint64 {
@@ -309,7 +329,7 @@ func digestCreate(action, id, paramSet string, pk []byte, deadline int64) string
 	if records.Has(id) {
 		panic("pqid: " + id + " already exists or was revoked")
 	}
-	return encodeB64(encodeMessage(action, "", id, 0, deadline, keyPayload(paramSet, pk)))
+	return encodeB64(encodeMessage(action, "", id, 0, keyHash(pk), 0, deadline, keyPayload(paramSet, pk)))
 }
 
 // DigestRotate returns the message the CURRENT key of id signs to rotate to
@@ -329,14 +349,14 @@ func digestRotate(action, id, newParamSet, newPkB64 string, deadline int64) stri
 	checkKey(newParamSet, pk)
 	rec := mustActive(id)
 	checkDeadline(deadline)
-	return encodeB64(encodeMessage(action, "", id, rec.nonce, deadline, keyPayload(newParamSet, pk)))
+	return encodeB64(encodeMessage(action, "", id, rec.epoch, keyHash(rec.pk), rec.nonce, deadline, keyPayload(newParamSet, pk)))
 }
 
 // DigestRevoke returns the message the current key of id signs to revoke it.
 func DigestRevoke(id string, deadline int64) string {
 	rec := mustActive(id)
 	checkDeadline(deadline)
-	return encodeB64(encodeMessage(ActionRevoke, "", id, rec.nonce, deadline, nil))
+	return encodeB64(encodeMessage(ActionRevoke, "", id, rec.epoch, keyHash(rec.pk), rec.nonce, deadline, nil))
 }
 
 // DigestAuthorize returns the message the current key of id signs so that
@@ -353,7 +373,7 @@ func DigestAuthorize(callerRealm string, id string, deadline int64, payload stri
 	rec := mustActive(id)
 	checkDeadline(deadline)
 	nonce := realmNonce(rec, callerRealm)
-	return encodeB64(encodeMessage(ActionAuthorize, callerRealm, id, nonce, deadline, []byte(payload)))
+	return encodeB64(encodeMessage(ActionAuthorize, callerRealm, id, rec.epoch, keyHash(rec.pk), nonce, deadline, []byte(payload)))
 }
 
 func realmNonce(rec *record, callerRealm string) uint64 {

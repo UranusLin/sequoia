@@ -5,9 +5,10 @@
 // for the exact bytes to sign with `gnokey query vm/qeval` (pqid's Digest
 // helpers, or the Digest helper of the realm being called), decodes the
 // length-prefixed fields to show them, and refuses to sign unless they name
-// the expected chain, registry, action, caller realm, identity, deadline and
-// payload. It then signs with CIRCL and prints the `gnokey maketx call`
-// command, or runs it with -broadcast.
+// the expected chain, registry, action, caller realm, identity, key,
+// deadline and payload, and the deadline is no more than MaxDeadlineWindow
+// blocks after the node's current height. It then signs with CIRCL and
+// prints the `gnokey maketx call` command, or runs it with -broadcast.
 //
 // Usage:
 //
@@ -20,12 +21,13 @@
 //	pqsign withdraw -key alice.key -id <ID> -to g1... -amount 1000 -from <any>
 //	pqsign call     -key alice.key -id <ID> -realm <path> -func <Func> -digest '<DigestExpr>' \
 //	                -payload '<exact payload>' -args ... -from <any>
-//	pqsign sign     -key alice.key -msg <base64 message>
+//	pqsign sign     -key alice.key -msg <base64 message> [-remote host:port]
 //
 // In -digest and -args of call, {id} and {deadline} are replaced by the
 // identity and the deadline; the signature is appended as the last -args.
 // The deadline is -deadline, or the current height plus -ttl (default 100
-// blocks), read from the node's /status.
+// blocks), read from the node's /status. Either way it must be at most
+// maxDeadlineWindow blocks after that height.
 package main
 
 import (
@@ -51,7 +53,14 @@ import (
 	"github.com/cloudflare/circl/sign/slhdsa"
 )
 
-const sigContext = "pqid/v2"
+const sigContext = "pqid/v3"
+
+// maxDeadlineWindow is pqid.MaxDeadlineWindow (r/pqid/message.gno; a test
+// checks that they agree). pqsign refuses to sign a message whose deadline
+// is further than this above the node's current height: the realm would
+// refuse it anyway, and a long-lived signature is a bearer instrument for
+// whoever holds it.
+const maxDeadlineWindow = 28800
 
 var b64 = base64.StdEncoding
 
@@ -143,11 +152,14 @@ func cmdPubkey(args []string) error {
 }
 
 // cmdSign signs a message obtained elsewhere and prints the base64
-// signature. It shows the message but checks nothing.
+// signature. It shows the message, and checks only that it names the
+// signing key and that its deadline is within the window above the node's
+// current height (read from -remote).
 func cmdSign(args []string) error {
 	fs := flag.NewFlagSet("sign", flag.ExitOnError)
 	keyPath := fs.String("key", "", "key file")
 	msgB64 := fs.String("msg", "", "base64 message returned by a Digest helper")
+	remote := fs.String("remote", "127.0.0.1:26657", "node RPC address, for the current height")
 	fs.Parse(args)
 	k, err := loadKey(*keyPath)
 	if err != nil {
@@ -162,11 +174,34 @@ func cmdSign(args []string) error {
 		return err
 	}
 	fmt.Fprint(os.Stderr, m.describe())
+	if !bytes.Equal(m.keyID, keyHash(k.pk)) {
+		return errors.New("refusing to sign: the message names another key")
+	}
+	h, err := chainHeight(*remote)
+	if err != nil {
+		return fmt.Errorf("reading the chain height from %s: %v", *remote, err)
+	}
+	if err := checkWindow(m.deadline, h); err != nil {
+		return err
+	}
 	sig, err := k.sign(msg)
 	if err != nil {
 		return err
 	}
 	fmt.Println(b64.EncodeToString(sig))
+	return nil
+}
+
+// checkWindow refuses a deadline that has passed at height h or that is more
+// than maxDeadlineWindow blocks after it.
+func checkWindow(deadline, h int64) error {
+	if deadline < h {
+		return fmt.Errorf("refusing to sign: deadline %d is below the current height %d", deadline, h)
+	}
+	if deadline-h > maxDeadlineWindow {
+		return fmt.Errorf("refusing to sign: deadline %d is more than %d blocks after the current height %d",
+			deadline, maxDeadlineWindow, h)
+	}
 	return nil
 }
 
@@ -193,10 +228,12 @@ func (n *netFlags) register(fs *flag.FlagSet) {
 	fs.BoolVar(&n.pwStdin, "insecure-password-stdin", false, "pass -insecure-password-stdin to gnokey")
 }
 
-// want is what one message must contain before pqsign signs it.
+// want is what one message must contain before pqsign signs it. keyID is
+// SHA-256 of the identity's current key (for bind and register, the new
+// key).
 type want struct {
 	action, caller, id string
-	payload            []byte
+	keyID, payload     []byte
 }
 
 // request is one message to fetch, check and sign.
@@ -240,6 +277,7 @@ func cmdAction(cmd string, args []string) error {
 	if err != nil {
 		return err
 	}
+	cur := keyHash(k.pk) // -key is the current key (bind, register: the new key)
 	dl := strconv.FormatInt(deadline, 10)
 
 	var (
@@ -251,12 +289,12 @@ func cmdAction(cmd string, args []string) error {
 	switch cmd {
 	case "bind":
 		reqs = []request{{query: call(n.pqid, "DigestBind", q(*addr), q(k.param), q(pkB64), dl), key: k,
-			want: want{action: "bind", id: *addr, payload: keyPayload(k.param, k.pk)}}}
+			want: want{action: "bind", id: *addr, keyID: cur, payload: keyPayload(k.param, k.pk)}}}
 		pkg, fun, callArgs = n.pqid, "Bind", []string{k.param, pkB64, dl}
 	case "register":
 		sa := standaloneID(k.param, k.pk)
 		reqs = []request{{query: call(n.pqid, "DigestRegister", q(k.param), q(pkB64), dl), key: k,
-			want: want{action: "register", id: sa, payload: keyPayload(k.param, k.pk)}}}
+			want: want{action: "register", id: sa, keyID: cur, payload: keyPayload(k.param, k.pk)}}}
 		pkg, fun, callArgs = n.pqid, "Register", []string{k.param, pkB64, dl}
 		fmt.Fprintln(os.Stderr, "standalone ID:", sa)
 	case "rotate":
@@ -268,19 +306,19 @@ func cmdAction(cmd string, args []string) error {
 		p := keyPayload(nk.param, nk.pk)
 		reqs = []request{
 			{query: call(n.pqid, "DigestRotate", q(*id), q(nk.param), q(newB64), dl), key: k,
-				want: want{action: "rotate", id: *id, payload: p}},
+				want: want{action: "rotate", id: *id, keyID: cur, payload: p}},
 			{query: call(n.pqid, "DigestRotateNew", q(*id), q(nk.param), q(newB64), dl), key: nk,
-				want: want{action: "rotate-new", id: *id, payload: p}},
+				want: want{action: "rotate-new", id: *id, keyID: cur, payload: p}},
 		}
 		pkg, fun, callArgs = n.pqid, "Rotate", []string{*id, nk.param, newB64, dl}
 	case "revoke":
 		reqs = []request{{query: call(n.pqid, "DigestRevoke", q(*id), dl), key: k,
-			want: want{action: "revoke", id: *id, payload: []byte{}}}}
+			want: want{action: "revoke", id: *id, keyID: cur, payload: []byte{}}}}
 		pkg, fun, callArgs = n.pqid, "Revoke", []string{*id, dl}
 	case "withdraw":
 		amt := strconv.FormatInt(*amount, 10)
 		reqs = []request{{query: call(n.vault, "DigestWithdraw", q(*id), q(*to), amt, dl), key: k,
-			want: want{action: "authorize", caller: n.vault, id: *id, payload: []byte("withdraw|" + *to + "|" + amt + "ugnot")}}}
+			want: want{action: "authorize", caller: n.vault, id: *id, keyID: cur, payload: []byte("withdraw|" + *to + "|" + amt + "ugnot")}}}
 		pkg, fun, callArgs = n.vault, "Withdraw", []string{*id, *to, amt, dl}
 	case "call":
 		if *realm == "" || *fn == "" || *digest == "" {
@@ -291,7 +329,7 @@ func cmdAction(cmd string, args []string) error {
 		}
 		fill := strings.NewReplacer("{id}", *id, "{deadline}", dl).Replace
 		reqs = []request{{query: *realm + "." + fill(*digest), key: k,
-			want: want{action: "authorize", caller: *realm, id: *id, payload: []byte(*payload)}}}
+			want: want{action: "authorize", caller: *realm, id: *id, keyID: cur, payload: []byte(*payload)}}}
 		pkg, fun = *realm, *fn
 		for _, a := range extra {
 			callArgs = append(callArgs, fill(a))
@@ -359,8 +397,9 @@ func hasFlag(args []string, name string) bool {
 
 // check refuses a message that does not carry exactly what was asked for,
 // so a wrong or hostile node cannot obtain a signature for another chain,
-// registry, action, realm, identity, deadline, key, recipient or amount.
-// The nonce is the only field taken from the node unchecked.
+// registry, action, realm, identity, signing key, deadline, new key,
+// recipient or amount. The epoch and the nonce are the only fields taken
+// from the node unchecked: a wrong value only makes the signature useless.
 func (m message) check(n netFlags, w want, deadline int64) error {
 	switch {
 	case m.chainID != n.chainID:
@@ -373,6 +412,8 @@ func (m message) check(n netFlags, w want, deadline int64) error {
 		return fmt.Errorf("refusing to sign: message names caller realm %q, want %q", m.caller, w.caller)
 	case m.id != w.id:
 		return fmt.Errorf("refusing to sign: message is for identity %q, want %q", m.id, w.id)
+	case !bytes.Equal(m.keyID, w.keyID):
+		return fmt.Errorf("refusing to sign: message names key %x, want %x", m.keyID, w.keyID)
 	case m.deadline != deadline:
 		return fmt.Errorf("refusing to sign: message has deadline %d, want %d", m.deadline, deadline)
 	case !bytes.Equal(m.payload, w.payload):
@@ -381,18 +422,24 @@ func (m message) check(n netFlags, w want, deadline int64) error {
 	return nil
 }
 
+// resolveDeadline returns -deadline, or the node's height plus -ttl, after
+// checking that it lies within maxDeadlineWindow blocks of that height.
 func (n netFlags) resolveDeadline() (int64, error) {
-	if n.deadline > 0 {
-		return n.deadline, nil
-	}
-	if n.ttl <= 0 {
+	if n.deadline <= 0 && n.ttl <= 0 {
 		return 0, errors.New("-ttl must be positive")
 	}
 	h, err := chainHeight(n.remote)
 	if err != nil {
-		return 0, fmt.Errorf("reading the chain height for -ttl (or pass -deadline): %v", err)
+		return 0, fmt.Errorf("reading the chain height: %v", err)
 	}
-	return h + n.ttl, nil
+	d := n.deadline
+	if d <= 0 {
+		d = h + n.ttl
+	}
+	if err := checkWindow(d, h); err != nil {
+		return 0, err
+	}
+	return d, nil
 }
 
 // chainHeight reads latest_block_height from the node's /status.
@@ -444,10 +491,11 @@ func qeval(n netFlags, expr string) (string, error) {
 	return m[1], nil
 }
 
-// message is the decoded pqid/v2 message, for display and checks.
+// message is the decoded pqid/v3 message, for display and checks.
 type message struct {
 	chainID, realm, action, caller, id string
-	nonce                              uint64
+	epoch, nonce                       uint64
+	keyID                              []byte // 32 bytes, SHA-256 of the current key
 	deadline                           int64
 	payload                            []byte
 }
@@ -476,6 +524,13 @@ func parseMessage(b []byte) (message, error) {
 		fields[i] = f
 	}
 	var dl uint64
+	if err := binary.Read(r, binary.BigEndian, &m.epoch); err != nil {
+		return m, fmt.Errorf("malformed pqid message: %v", err)
+	}
+	m.keyID = make([]byte, 32)
+	if _, err := io.ReadFull(r, m.keyID); err != nil {
+		return m, fmt.Errorf("malformed pqid message: %v", err)
+	}
 	if err := binary.Read(r, binary.BigEndian, &m.nonce); err != nil {
 		return m, fmt.Errorf("malformed pqid message: %v", err)
 	}
@@ -498,9 +553,9 @@ func (m message) describe() string {
 	case "bind", "register", "rotate", "rotate-new":
 		payload = fmt.Sprintf("%d bytes (parameter set and public key)", len(m.payload))
 	}
-	return fmt.Sprintf("signing pqid/v2 message:\n  chain:    %s\n  registry: %s\n  action:   %s\n  caller:   %s\n"+
-		"  identity: %s\n  nonce:    %d\n  deadline: %d\n  payload:  %s\n",
-		m.chainID, m.realm, m.action, m.caller, m.id, m.nonce, m.deadline, payload)
+	return fmt.Sprintf("signing pqid/v3 message:\n  chain:    %s\n  registry: %s\n  action:   %s\n  caller:   %s\n"+
+		"  identity: %s\n  epoch:    %d\n  key ID:   %x\n  nonce:    %d\n  deadline: %d\n  payload:  %s\n",
+		m.chainID, m.realm, m.action, m.caller, m.id, m.epoch, m.keyID, m.nonce, m.deadline, payload)
 }
 
 // keyPayload is lp(parameter set) || pk, the payload of bind, register and
@@ -515,8 +570,14 @@ func keyPayload(param string, pk []byte) []byte {
 	return b.Bytes()
 }
 
-// standaloneID is "pq1" + hex(SHA-256(lp("sequoia/id") || keyPayload)[:20]),
-// as in pqid; register checks that the realm derives the same.
+// keyHash is the key ID in signed messages: SHA-256(pk).
+func keyHash(pk []byte) []byte {
+	h := sha256.Sum256(pk)
+	return h[:]
+}
+
+// standaloneID is "pq1" + hex(SHA-256(lp("sequoia/id") || keyPayload)), all
+// 32 bytes, as in pqid; register checks that the realm derives the same.
 func standaloneID(param string, pk []byte) string {
 	var b bytes.Buffer
 	var l [4]byte
@@ -525,7 +586,7 @@ func standaloneID(param string, pk []byte) string {
 	b.WriteString("sequoia/id")
 	b.Write(keyPayload(param, pk))
 	h := sha256.Sum256(b.Bytes())
-	return "pq1" + hex.EncodeToString(h[:20])
+	return "pq1" + hex.EncodeToString(h[:])
 }
 
 func paramID(name string) (slhdsa.ID, error) {
@@ -570,7 +631,7 @@ func loadKey(path string) (*key, error) {
 	return k, nil
 }
 
-// sign makes a randomized (hedged) SLH-DSA signature with context pqid/v2
+// sign makes a randomized (hedged) SLH-DSA signature with context pqid/v3
 // and checks it before returning.
 func (k *key) sign(msg []byte) ([]byte, error) {
 	sig, err := slhdsa.SignRandomized(&k.priv, rand.Reader, slhdsa.NewMessage(msg), []byte(sigContext))

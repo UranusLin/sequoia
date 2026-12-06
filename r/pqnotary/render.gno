@@ -54,7 +54,7 @@ func writePage(b *strings.Builder, t *avl.Tree, query string, newestFirst bool) 
 	b.WriteString("| height | identity | key ID | document | note |\n|---|---|---|---|---|\n")
 	for _, it := range page.Items {
 		a := it.Value.(*attestation)
-		b.WriteString("| " + strconv.FormatInt(a.height, 10) + " | [" + a.id + "](" + webPath(selfPath, "id/"+a.id) +
+		b.WriteString("| " + strconv.FormatInt(a.height, 10) + " | [" + pqid.ShortID(a.id) + "](" + webPath(selfPath, "id/"+a.id) +
 			") | `" + a.key + "` | [" + a.hash[:16] + "...](" + webPath(selfPath, "hash/"+a.hash) + ") | " +
 			sanitize.TableCell(a.note) + " |\n")
 	}

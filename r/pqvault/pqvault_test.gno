@@ -167,12 +167,14 @@ func TestVault(cur realm, t *testing.T) {
 	uassert.True(t, strings.Contains(home, "[pqid](/r/slhgno/pqid)"))
 	uassert.False(t, strings.Contains(Render("[x](https://example.com)"), "example.com"), "Render echoed its path")
 	uassert.True(t, strings.Contains(home, "](/r/slhgno/pqvault:"+e+")"))
+	// Tables show the abbreviated ID and link to the full one.
+	uassert.True(t, strings.Contains(home, "| ["+pqid.ShortID(sa)+"](/r/slhgno/pqvault:"+sa+") | 30ugnot |"), "abbreviated balance row")
 }
 
 // TestRenderPages checks that the balance list is paginated.
 func TestRenderPages(t *testing.T) {
 	for i := 0; i < 25; i++ {
-		balances.Set("pq1"+strings.Repeat("0", 38)+string("0123456789"[i/10])+string("0123456789"[i%10]), int64(1))
+		balances.Set("pq1"+strings.Repeat("0", 62)+string("0123456789"[i/10])+string("0123456789"[i%10]), int64(1))
 	}
 	n := balances.Size() // 25, plus what TestVault left
 	rows := func(page string) int { return strings.Count(page, "\n| [") }

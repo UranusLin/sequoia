@@ -32,7 +32,7 @@ func Render(path string) string {
 	b.WriteString("| height | author | key ID | text |\n|---|---|---|---|\n")
 	for _, it := range page.Items {
 		p := it.Value.(*post)
-		b.WriteString("| " + strconv.FormatInt(p.height, 10) + " | [" + p.id + "](" + gnoweb(pqid.RealmPath()) + ":" +
+		b.WriteString("| " + strconv.FormatInt(p.height, 10) + " | [" + pqid.ShortID(p.id) + "](" + gnoweb(pqid.RealmPath()) + ":" +
 			p.id + ") | `" + p.key + "` | " + sanitize.TableCell(p.text) + " |\n")
 	}
 	b.WriteString("\n" + page.Picker(path) + "\n")

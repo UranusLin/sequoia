@@ -13,7 +13,7 @@ var testRealms = map[string]string{
 }
 
 const (
-	testSID  = "pq1" + "0123456789abcdef0123456789abcdef01234567"
+	testSID  = "pq1" + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	testAddr = "g1nlrqftc0k7pjmdgftw3tvgsmxhnupddexwz22j"
 )
 
@@ -73,6 +73,8 @@ func TestAllowlistRefuses(t *testing.T) {
 		{"sig with newline", "pqboard", "Post", []string{testSID, "hi", "1", sig[:100] + "\n" + sig[101:]}, 400},
 		{"non-canonical b64 padding", "pqid", "Register", []string{param128s, b64n(pkSize)[:42] + "B=", "1", sig}, 400},
 		{"bad id", "pqboard", "Post", []string{"pq1XYZ", "hi", "1", sig}, 400},
+		{"truncated 40-hex id", "pqboard", "Post", []string{testSID[:43], "hi", "1", sig}, 400},
+		{"65-hex id", "pqboard", "Post", []string{testSID + "0", "hi", "1", sig}, 400},
 		{"empty text", "pqboard", "Post", []string{testSID, "", "1", sig}, 400},
 		{"long text", "pqboard", "Post", []string{testSID, strings.Repeat("a", 281), "1", sig}, 400},
 		{"control char", "pqboard", "Post", []string{testSID, "a\nb", "1", sig}, 400},

@@ -11,30 +11,40 @@ import (
 // TestEncodeMessage pins the wire format with a hand-written expectation, so
 // a change to encodeMessage cannot go unnoticed even if the fixtures are
 // regenerated along with it.
-func TestEncodeMessage(t *testing.T) {
+func TestEncodeMessage(cur realm, t *testing.T) {
 	uassert.Equal(t, pqidPath, selfPath)
-	got := encodeMessage("act", "gno.land/r/x", "g1a", 0x0102030405060708, 0x1112131415161718, []byte("p|q"))
+	kid := []byte(strings.Repeat("K", 32))
+	got := encodeMessage("act", "gno.land/r/x", "g1a", 0x2122232425262728, kid, 0x0102030405060708, 0x1112131415161718, []byte("p|q"))
 	want := "\x00\x00\x00\x03dev" +
 		"\x00\x00\x00" + string([]byte{byte(len(pqidPath))}) + pqidPath +
 		"\x00\x00\x00\x03act" +
 		"\x00\x00\x00\x0cgno.land/r/x" +
 		"\x00\x00\x00\x03g1a" +
+		"\x21\x22\x23\x24\x25\x26\x27\x28" +
+		strings.Repeat("K", 32) +
 		"\x01\x02\x03\x04\x05\x06\x07\x08" +
 		"\x11\x12\x13\x14\x15\x16\x17\x18" +
 		"\x00\x00\x00\x03p|q"
 	uassert.Equal(t, want, string(got))
+	uassert.PanicsContains(t, cur, "key ID must be 32 bytes", func() { encodeMessage("act", "", "g1a", 0, kid[:31], 0, 0, nil) })
 
 	// Moving bytes between adjacent fields changes the encoding.
-	a := encodeMessage("authorize", "gno.land/r/ab", string(alice), 1, 9, []byte("c"))
-	b := encodeMessage("authorize", "gno.land/r/a", string(alice), 1, 9, []byte("bc"))
+	a := encodeMessage("authorize", "gno.land/r/ab", string(alice), 0, kid, 1, 9, []byte("c"))
+	b := encodeMessage("authorize", "gno.land/r/a", string(alice), 0, kid, 1, 9, []byte("bc"))
 	uassert.NotEqual(t, string(a), string(b))
+	// The epoch and the key ID are signed.
+	uassert.NotEqual(t, string(a), string(encodeMessage("authorize", "gno.land/r/ab", string(alice), 2, kid, 1, 9, []byte("c"))))
+	uassert.NotEqual(t, string(a), string(encodeMessage("authorize", "gno.land/r/ab", string(alice), 0, keyHash(nil), 1, 9, []byte("c"))))
+	uassert.Equal(t, KeyID([]byte("x")), encodeHex(keyHash([]byte("x"))[:8]))
 	uassert.Equal(t, "\x00\x00\x00\x11SLH-DSA-SHA2-128s\x01\x02", string(keyPayload(ParamSHA2128s, []byte{1, 2})))
 
-	// Standalone IDs equal the generator's independent derivation.
+	// Standalone IDs equal the generator's independent derivation, and
+	// carry the whole SHA-256 (64 hex digits).
 	for _, name := range []string{"k1", "k4", "kf"} {
 		param, pk := keyOf(t, name)
 		uassert.Equal(t, fxKeys[name].id, standaloneID(param, pk))
 		uassert.Equal(t, fxKeys[name].id, StandaloneID(param, encodeB64(pk)))
+		uassert.Equal(t, 3+64, len(fxKeys[name].id))
 	}
 	// The parameter set is part of the derivation.
 	_, k1 := keyOf(t, "k1")
@@ -47,16 +57,20 @@ func TestIDKinds(cur realm, t *testing.T) {
 	uassert.Equal(t, KindStandalone, kindOf(fxKeys["k4"].id))
 	sa := fxKeys["k4"].id
 	for _, bad := range []string{
-		sa[:len(sa)-1],                    // 39 hex digits
-		sa + "0",                          // 41
+		sa[:len(sa)-1],                    // 63 hex digits
+		sa + "0",                          // 65
+		sa[:43],                           // 40 hex digits: the old, truncated form
 		"pq1" + strings.ToUpper(sa[3:]),   // upper-case hex
-		"pq1" + strings.Repeat("g", 40),   // not hex
+		"pq1" + strings.Repeat("g", 64),   // not hex
 		strings.ToUpper(string(alice)),    // upper-case address
 		"g1notanaddress", "", "pq", "pq1", // malformed
 	} {
 		uassert.PanicsContains(t, cur, "pqid: ", func() { kindOf(bad) }, "accepted ID "+bad)
 	}
 	uassert.False(t, address(sa).IsValid(), "a standalone ID parses as an address")
+	uassert.Equal(t, sa[:10]+"..."+sa[63:], ShortID(sa))
+	uassert.Equal(t, string(alice)[:10]+"..."+string(alice)[36:], ShortID(string(alice)))
+	uassert.Equal(t, "short", ShortID("short"))
 }
 
 // TestAddressIdentity walks alice through bind, authorize in two realms,
@@ -336,11 +350,65 @@ func TestAcrossIdentities(cur realm, t *testing.T) {
 	uassert.Equal(t, uint64(1), RealmNonceOf(string(bob), appX))
 	uassert.Equal(t, uint64(0), RealmNonceOf(string(carol), appX))
 
+	// Deadline window: bob_x1_far has deadline height+MaxDeadlineWindow.
+	// One block earlier it is one block too far ahead and is refused before
+	// any signature work; at the bound it is accepted.
+	far := height + MaxDeadlineWindow
+	uassert.Equal(t, int64(MaxDeadlineWindow), DeadlineWindow())
+	testing.SetHeight(height - 1)
+	uassert.AbortsContains(t, cur, "is more than 28800 blocks after height 99", func() {
+		Authorize(cross(cur), string(bob), far, "hello", sigOf(t, "bob_x1_far"))
+	})
+	uassert.PanicsContains(t, cur, "is more than", func() { DigestAuthorize(appX, string(bob), far, "hello") })
+	uassert.Equal(t, uint64(1), RealmNonceOf(string(bob), appX))
+	testing.SetHeight(height)
+	expectDigest(t, DigestAuthorize(appX, string(bob), far, "hello"), "bob_x1_far")
+	nonce, _ := Authorize(cross(cur), string(bob), far, "hello", sigOf(t, "bob_x1_far"))
+	uassert.Equal(t, uint64(1), nonce)
+
 	page := Render(string(bob))
-	for _, want := range []string{"| kind | address |", "| status | active |", "| `" + appX + "` | 1 |",
-		"| authorizations | 1 |", KeyID(k2), "Irreversible"} {
+	for _, want := range []string{"| kind | address |", "| status | active |", "| `" + appX + "` | 2 |",
+		"| authorizations | 2 |", "| epoch (rotations) | 0 |", KeyID(k2), "Irreversible"} {
 		uassert.True(t, strings.Contains(page, want), "identity page lacks "+want)
 	}
+}
+
+// TestRotateBack is the stale-signature case: frank signs an authorization
+// with key k1 and does not submit it, rotates k1 -> k2 -> k1, and the held
+// signature (same key, same realm, same realm nonce 0) is still refused,
+// because it names epoch 0 and the identity is at epoch 2. Rotation also
+// refuses signatures that name the wrong epoch.
+func TestRotateBack(cur realm, t *testing.T) {
+	testing.SetHeight(height)
+	param, k1 := keyOf(t, "k1")
+	_, k2 := keyOf(t, "k2")
+	id := string(frank)
+	testing.SetRealm(testing.NewUserRealm(frank))
+	Bind(cross(cur), param, k1, dl, sigOf(t, "frank_bind"))
+	expectDigest(t, DigestAuthorize(appX, id, dl, "hello"), "frank_x0")
+	held := sigOf(t, "frank_x0") // signed at epoch 0, never submitted
+	uassert.Equal(t, uint64(0), EpochOf(id))
+
+	testing.SetRealm(testing.NewUserRealm(mallory))
+	expectDigest(t, DigestRotate(id, param, encodeB64(k2), dl), "frank_rotate")
+	Rotate(cross(cur), id, param, k2, dl, sigOf(t, "frank_rotate"), sigOf(t, "frank_rotate_new"))
+	uassert.Equal(t, uint64(1), EpochOf(id))
+	expectDigest(t, DigestRotate(id, param, encodeB64(k1), dl), "frank_rotate_back")
+	expectDigest(t, DigestRotateNew(id, param, encodeB64(k1), dl), "frank_rotate_back_new")
+	Rotate(cross(cur), id, param, k1, dl, sigOf(t, "frank_rotate_back"), sigOf(t, "frank_rotate_back_new"))
+	uassert.Equal(t, uint64(2), EpochOf(id))
+	uassert.Equal(t, encodeB64(k1), keyB64(id))
+	uassert.Equal(t, uint64(0), RealmNonceOf(id, appX)) // the realm nonce did not move
+
+	testing.SetRealm(testing.NewCodeRealm(appX))
+	uassert.AbortsContains(t, cur, "invalid signature for "+appX, func() {
+		Authorize(cross(cur), id, dl, "hello", held)
+	})
+	expectDigest(t, DigestAuthorize(appX, id, dl, "hello"), "frank_x0_e2")
+	nonce, key := Authorize(cross(cur), id, dl, "hello", sigOf(t, "frank_x0_e2"))
+	uassert.Equal(t, uint64(0), nonce)
+	uassert.Equal(t, KeyID(k1), key)
+	uassert.True(t, strings.Contains(Render(id), "| epoch (rotations) | 2 |"))
 }
 
 // TestSHA2128f binds a 128f key and uses it once.
@@ -422,12 +490,12 @@ func TestRender(t *testing.T) {
 	testing.SetHeight(height)
 	// 45 synthetic standalone records, so the identity list has three pages.
 	for i := 0; i < 45; i++ {
-		id := "pq1" + strings.Repeat("0", 38) + string("0123456789abcdef"[i/16]) + string("0123456789abcdef"[i%16])
+		id := "pq1" + strings.Repeat("0", 62) + string("0123456789abcdef"[i/16]) + string("0123456789abcdef"[i%16])
 		records.Set(id, &record{kind: KindStandalone, paramSet: ParamSHA2128s, pk: make([]byte, 32), realms: avl.NewTree()})
 	}
 	home := Render("")
 	for _, s := range []string{"## Totals", "## Identities", "## Recent activity", "## Signed message format",
-		"`pqid/v2`", pqidPath, "Irreversible", "?page=2"} {
+		"`pqid/v3`", pqidPath, "Irreversible", "?page=2", "u64be(epoch) || key ID (32 bytes)", "at most 28800 blocks"} {
 		uassert.True(t, strings.Contains(home, s), "home page lacks "+s)
 	}
 	uassert.Equal(t, pageSize, strings.Count(home, "| standalone |")+strings.Count(home, "| address |"))
@@ -441,6 +509,9 @@ func TestRender(t *testing.T) {
 	evil := Render("[x](https://example.com) <b>")
 	uassert.False(t, strings.Contains(evil, "example.com"), "Render echoed its path")
 	uassert.Equal(t, "/r/slhgno/pqid:"+string(bob), webPath(string(bob)))
+	// Tables abbreviate IDs and link to the full ID.
+	first := "pq1" + strings.Repeat("0", 64)
+	uassert.True(t, strings.Contains(home, "| ["+ShortID(first)+"](/r/slhgno/pqid:"+first+") | standalone |"), "abbreviated row")
 }
 
 // TestChainIDIsSigned checks that the chain ID in the message is the live
@@ -451,9 +522,9 @@ func TestChainIDIsSigned(t *testing.T) {
 	ctx := testing.GetContext()
 	ctx.ChainID = "other-chain"
 	testing.SetContext(ctx)
-	got := encodeB64(encodeMessage(ActionBind, "", string(alice), 0, dl, keyPayload(param, k1)))
+	got := encodeB64(encodeMessage(ActionBind, "", string(alice), 0, keyHash(k1), 0, dl, keyPayload(param, k1)))
 	ctx.ChainID = "dev"
 	testing.SetContext(ctx)
 	expectDigest(t, got, "alice_bind_wrong_chain")
-	expectDigest(t, encodeB64(encodeMessage(ActionBind, "", string(alice), 0, dl, keyPayload(param, k1))), "alice_bind")
+	expectDigest(t, encodeB64(encodeMessage(ActionBind, "", string(alice), 0, keyHash(k1), 0, dl, keyPayload(param, k1))), "alice_bind")
 }

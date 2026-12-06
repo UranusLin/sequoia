@@ -6,6 +6,7 @@ const (
 	bob     = address("g1vfhkyh6lta047h6lta047h6lta047h6l03vdhu")
 	carol   = address("g1vdshymmvta047h6lta047h6lta047h6l2asz94")
 	dave    = address("g1v3shve2lta047h6lta047h6lta047h6lel7d9l")
+	frank   = address("g1veexzmntta047h6lta047h6lta047h6lthxxu5")
 	mallory = address("g1d4skcmr0wfu47h6lta047h6lta047h6lz9cwc9")
 
 	pqidPath = "gno.land/r/slhgno/pqid"
@@ -16,6 +17,15 @@ const (
 	expired = int64(50)   // deadline of the *_expired fixtures
 	height  = int64(100)  // block height the tests run at
 )
+
+func encodeHex(b []byte) string {
+	const digits = "0123456789abcdef"
+	out := make([]byte, 0, 2*len(b))
+	for _, c := range b {
+		out = append(out, digits[c>>4], digits[c&15])
+	}
+	return string(out)
+}
 
 // keyB64 returns the current public key of id, base64.
 func keyB64(id string) string {

@@ -12,9 +12,9 @@ import (
 
 // Context is the SLH-DSA context string (FIPS 205, Algorithm 22/24) of every
 // signature this realm checks. It separates pqid signatures from any other
-// use of the same SLH-DSA key. v2 marks the format with identity IDs and
-// deadlines; a v1 signature never verifies under it.
-const Context = "pqid/v2"
+// use of the same SLH-DSA key. v3 marks the format that signs the identity's
+// epoch and current key; no v1 or v2 signature verifies under it.
+const Context = "pqid/v3"
 
 // Actions. Each public function fixes its own actions; callers never choose
 // them, so a signature made for one action cannot be presented to another.
@@ -43,6 +43,15 @@ const (
 // cost grows with the message length (H_msg hashes the whole message).
 const MaxPayload = 1024
 
+// MaxDeadlineWindow is the furthest ahead, in blocks, that a signature's
+// deadline may be: a deadline above the current height plus this window is
+// refused, so a signature cannot stay usable for long. 28,800 blocks is one
+// day at 3 s per block, the consensus.timeout_commit of the Gno.land test
+// networks (misc/deployments/test13.gno.land and betanet in the Gno source).
+// Blocks never come faster than timeout_commit allows, so on those networks
+// the window is at least about a day; slower blocks make it longer.
+const MaxDeadlineWindow = 28800
+
 // standalonePrefix starts every standalone ID. A bech32 address on Gno.land
 // starts with "g1", so the two kinds can never share an ID.
 const standalonePrefix = "pq1"
@@ -50,27 +59,44 @@ const standalonePrefix = "pq1"
 // encodeMessage returns the exact bytes a post-quantum key signs:
 //
 //	msg = lp(chainID) || lp(pqid realm path) || lp(action) || lp(caller realm)
-//	   || lp(id) || u64be(nonce) || u64be(deadline) || lp(payload)
+//	   || lp(id) || u64be(epoch) || keyID(32) || u64be(nonce)
+//	   || u64be(deadline) || lp(payload)
 //
 // lp(x) = u32be(len(x)) || x. Every variable-length field carries its length,
-// so no two different field tuples encode to the same bytes, whatever the
-// fields contain. caller is the package path of the realm that called
-// Authorize, and empty for the registry's own actions. deadline is the last
-// block height at which the signature is accepted; callers check it is not
-// negative before encoding.
-func encodeMessage(action, caller, id string, nonce uint64, deadline int64, payload []byte) []byte {
+// and the key ID is always 32 bytes, so no two different field tuples encode
+// to the same bytes, whatever the fields contain. caller is the package path
+// of the realm that called Authorize, and empty for the registry's own
+// actions. epoch is the identity's rotation counter and keyID the SHA-256 of
+// its current public key (for bind and register: 0 and the new key), so a
+// signature made before a rotation never verifies after it, even if the
+// identity later rotates back to the same key. deadline is the last block
+// height at which the signature is accepted; callers check it before
+// encoding.
+func encodeMessage(action, caller, id string, epoch uint64, keyID []byte, nonce uint64, deadline int64, payload []byte) []byte {
+	if len(keyID) != 32 {
+		panic("pqid: key ID must be 32 bytes")
+	}
 	chainID := runtime.ChainID()
-	size := 7*4 + len(chainID) + len(selfPath) + len(action) + len(caller) + len(id) + 16 + len(payload)
+	size := 6*4 + len(chainID) + len(selfPath) + len(action) + len(caller) + len(id) + 8 + 32 + 16 + len(payload)
 	b := make([]byte, 0, size)
 	b = appendLP(b, []byte(chainID))
 	b = appendLP(b, []byte(selfPath))
 	b = appendLP(b, []byte(action))
 	b = appendLP(b, []byte(caller))
 	b = appendLP(b, []byte(id))
+	b = appendU64(b, epoch)
+	b = append(b, keyID...)
 	b = appendU64(b, nonce)
 	b = appendU64(b, uint64(deadline))
 	b = appendLP(b, payload)
 	return b
+}
+
+// keyHash is the 32-byte key ID that signed messages carry: SHA-256(pk).
+// KeyID, the fingerprint shown on pages, is its first 8 bytes in hex.
+func keyHash(pk []byte) []byte {
+	h := sha256.Sum256(pk)
+	return h[:]
 }
 
 // keyPayload is the payload of bind, register and both rotate signatures:
@@ -82,12 +108,16 @@ func keyPayload(paramSet string, pk []byte) []byte {
 }
 
 // standaloneID derives the ID of a standalone identity from its first key:
-// "pq1" + hex(SHA-256(lp("sequoia/id") || lp(parameter set) || pk)[:20]).
+// "pq1" + hex(SHA-256(lp("sequoia/id") || lp(parameter set) || pk)), the
+// full 256-bit hash (64 hex digits).
 func standaloneID(paramSet string, pk []byte) string {
 	b := appendLP(nil, []byte("sequoia/id"))
 	h := sha256.Sum256(append(b, keyPayload(paramSet, pk)...))
-	return standalonePrefix + hex.EncodeToString(h[:20])
+	return standalonePrefix + hex.EncodeToString(h[:])
 }
+
+// standaloneHexLen is the number of hex digits after "pq1" in a standalone ID.
+const standaloneHexLen = 64
 
 func appendLP(b, x []byte) []byte {
 	n := uint32(len(x))
@@ -101,12 +131,12 @@ func appendU64(b []byte, v uint64) []byte {
 }
 
 // kindOf returns the kind of a well-formed ID, or panics. Standalone IDs are
-// "pq1" and 40 lower-case hex digits; anything else must be a valid bech32
+// "pq1" and 64 lower-case hex digits; anything else must be a valid bech32
 // address in its canonical lower-case form (records are keyed by the string,
 // so a second spelling of one address would split its state).
 func kindOf(id string) string {
 	if len(id) >= len(standalonePrefix) && id[:len(standalonePrefix)] == standalonePrefix {
-		if len(id) != len(standalonePrefix)+40 {
+		if len(id) != len(standalonePrefix)+standaloneHexLen {
 			panic("pqid: invalid standalone ID " + quote(id))
 		}
 		for i := len(standalonePrefix); i < len(id); i++ {
@@ -128,12 +158,18 @@ func kindOf(id string) string {
 	return KindAddress
 }
 
-// checkDeadline panics if a signature with this deadline is no longer
-// accepted: the deadline is the last block height at which it is valid.
+// checkDeadline panics unless a signature with this deadline is accepted at
+// the current height h: the deadline is the last block height at which it is
+// valid, and it may be at most MaxDeadlineWindow blocks ahead of h.
 func checkDeadline(deadline int64) {
-	if h := runtime.ChainHeight(); deadline < h {
+	h := runtime.ChainHeight()
+	if deadline < h {
 		panic("pqid: signature expired (deadline " + strconv.FormatInt(deadline, 10) +
 			", height " + strconv.FormatInt(h, 10) + ")")
+	}
+	if deadline-h > MaxDeadlineWindow {
+		panic("pqid: deadline " + strconv.FormatInt(deadline, 10) + " is more than " +
+			strconv.Itoa(MaxDeadlineWindow) + " blocks after height " + strconv.FormatInt(h, 10))
 	}
 }
 
@@ -173,10 +209,20 @@ func verify(paramSet string, pk, msg, sig []byte) bool {
 }
 
 // KeyID is a short fingerprint of a public key: the first 8 bytes of
-// SHA-256(pk), in hex. It is for display only.
+// SHA-256(pk), in hex. It is for display only; signed messages carry all 32
+// bytes.
 func KeyID(pk []byte) string {
-	h := sha256.Sum256(pk)
-	return hex.EncodeToString(h[:8])
+	return hex.EncodeToString(keyHash(pk)[:8])
+}
+
+// ShortID abbreviates an identity ID for tables: the first 10 and the last 4
+// characters. Pages link to the full ID, and the identity page shows it in
+// full. Two IDs can share an abbreviation; never compare abbreviations.
+func ShortID(id string) string {
+	if len(id) <= 16 {
+		return id
+	}
+	return id[:10] + "..." + id[len(id)-4:]
 }
 
 func decodeB64(what, s string) []byte {

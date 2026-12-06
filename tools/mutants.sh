@@ -32,7 +32,10 @@ mutant() {
 P=r/pqid/pqid.gno M=r/pqid/message.gno
 mutant $M 's/deadline < h \{/false \&\& deadline < h {/' ./r/pqid "pqid: expired deadline accepted"
 mutant $M 's/b = appendU64\(b, uint64\(deadline\)\)\n//' ./r/pqid "pqid: deadline not signed"
-mutant $M 's/len\(id\) != len\(standalonePrefix\)\+40/len(id) < len(standalonePrefix)+39/' ./r/pqid "pqid: short standalone ID accepted"
+mutant $M 's/len\(id\) != len\(standalonePrefix\)\+standaloneHexLen/len(id) < len(standalonePrefix)+40/' ./r/pqid "pqid: truncated (40-hex) standalone ID accepted"
+mutant $M 's/return standalonePrefix \+ hex.EncodeToString\(h\[:\]\)/return standalonePrefix + hex.EncodeToString(h[:20])/' ./r/pqid "pqid: standalone ID truncated to 160 bits"
+mutant $M 's/if deadline-h > MaxDeadlineWindow \{/if false \&\& deadline-h > MaxDeadlineWindow {/' ./r/pqid "pqid: deadline beyond the window accepted"
+mutant $M 's/if deadline-h > MaxDeadlineWindow \{/if deadline-h >= MaxDeadlineWindow {/' ./r/pqid "pqid: deadline at the window bound refused"
 mutant $P 's/nonce := realmNonce\(rec, callerPath\)/nonce := realmNonce(rec, "")/; s/rec.realms.Set\(callerPath, nonce\+1\)/rec.realms.Set("", nonce+1)/' ./r/pqid "pqid: one nonce shared by all realms"
 mutant $P 's/rec.realms.Set\(callerPath, nonce\+1\)/_ = nonce/' ./r/pqid "pqid: Authorize nonce not consumed (replay)"
 mutant $P 's/encodeMessage\(ActionAuthorize, callerPath,/encodeMessage(ActionAuthorize, "",/' ./r/pqid "pqid: caller realm not signed"
@@ -41,7 +44,9 @@ mutant $P 's/if !verify\(newParamSet, newPk, encodeMessage\(ActionRotateNew/if f
 mutant $P 's/encodeMessage\(ActionRotateNew, "", id,/encodeMessage(ActionRotateNew, "", "",/' ./r/pqid "pqid: new-key proof not bound to the identity"
 mutant $P 's/encodeMessage\(ActionRotateNew,/encodeMessage(ActionRotate,/' ./r/pqid "pqid: new-key proof uses the same action"
 mutant $P 's/if !verify\(paramSet, pk, msg, sig\) \{\n\t\tpanic\("pqid: invalid proof-of-possession/if false \&\& !verify(paramSet, pk, msg, sig) {\n\t\tpanic("pqid: invalid proof-of-possession/' ./r/pqid "pqid: bind/register without proof of possession"
-mutant $P 's/msg := encodeMessage\(action, "", id, 0, deadline/msg := encodeMessage(ActionBind, "", id, 0, deadline/' ./r/pqid "pqid: register accepts a bind signature"
+mutant $P 's/msg := encodeMessage\(action, "", id, 0,/msg := encodeMessage(ActionBind, "", id, 0,/' ./r/pqid "pqid: register accepts a bind signature"
+mutant $P 's/encodeMessage\(ActionAuthorize, callerPath, id, rec.epoch,/encodeMessage(ActionAuthorize, callerPath, id, rec.epoch%2,/' ./r/pqid "pqid: rotating back to a key revives its held signatures"
+mutant $P 's/\trec.epoch\+\+\n//' ./r/pqid "pqid: rotation does not advance the epoch"
 mutant $P 's/if v.revoked \{/if false \&\& v.revoked {/; s/panic\("pqid: " \+ id \+ " already has a key; use Rotate"\)/if !v.revoked { panic("pqid: " + id + " already has a key; use Rotate") }/' ./r/pqid "pqid: revoked ID can be created again"
 mutant $P 's/if !caller.IsUserCall\(\) \{\n\t\tpanic\("pqid: Bind/if false {\n\t\tpanic("pqid: Bind/' ./r/pqid "pqid: Bind from a realm"
 

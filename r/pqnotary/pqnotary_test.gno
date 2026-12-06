@@ -55,7 +55,7 @@ func TestAttest(cur realm, t *testing.T) {
 
 	doc := Render("hash/" + h1)
 	uassert.Equal(t, 2, strings.Count(doc, "\n| 100 |"))
-	for _, s := range []string{e, sa, pqid.KeyID(k1), pqid.KeyID(k4), `draft \| v1 \*final\* \<b\>x\</b\> \[l\]\(https://e\.x\)`} {
+	for _, s := range []string{"[" + pqid.ShortID(sa) + "](/r/slhgno/pqnotary:id/" + sa + ")", pqid.KeyID(k1), pqid.KeyID(k4), `draft \| v1 \*final\* \<b\>x\</b\> \[l\]\(https://e\.x\)`} {
 		uassert.True(t, strings.Contains(doc, s), "document page lacks "+s)
 	}
 	// The note's markdown and HTML are neutralised.

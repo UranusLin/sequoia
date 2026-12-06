@@ -26,7 +26,7 @@ const (
 	argParam   = "param"   // parameter set name
 	argPubKey  = "pubkey"  // base64, 32 bytes
 	argSig     = "sig"     // base64, one SLH-DSA signature
-	argID      = "id"      // pqid identity: pq1<40 hex> or a g1 address
+	argID      = "id"      // pqid identity: pq1<64 hex> or a g1 address
 	argAddress = "address" // g1 bech32 address
 	argInt     = "int"     // canonical non-negative decimal int64
 	argHash    = "hash"    // 64 lower-case hex digits
@@ -137,7 +137,7 @@ func refuse(status int, format string, a ...any) error {
 }
 
 var (
-	reID        = regexp.MustCompile(`^(pq1[0-9a-f]{40}|g1[02-9ac-hj-np-z]{38})$`)
+	reID        = regexp.MustCompile(`^(pq1[0-9a-f]{64}|g1[02-9ac-hj-np-z]{38})$`)
 	reAddress   = regexp.MustCompile(`^g1[02-9ac-hj-np-z]{38}$`)
 	reHash      = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	reRealmName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
@@ -219,7 +219,7 @@ func (v *Validator) checkArg(spec ArgSpec, s string) error {
 		return checkB64(s, sigSize128)
 	case argID:
 		if !reID.MatchString(s) {
-			return errors.New("not a pqid identity (pq1<40 hex> or a g1 address)")
+			return errors.New("not a pqid identity (pq1<64 hex> or a g1 address)")
 		}
 	case argAddress:
 		if !reAddress.MatchString(s) {

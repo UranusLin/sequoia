@@ -47,7 +47,7 @@ func Render(path string) string {
 	} else {
 		b.WriteString("| identity | balance | pqid status |\n|---|---|---|\n")
 		for _, it := range page.Items {
-			b.WriteString("| [" + it.Key + "](" + webPath(it.Key) + ") | " + amt(it.Value.(int64)) + " | " +
+			b.WriteString("| [" + pqid.ShortID(it.Key) + "](" + webPath(it.Key) + ") | " + amt(it.Value.(int64)) + " | " +
 				pqid.Status(it.Key) + " |\n")
 		}
 		b.WriteString("\n" + page.Picker(path) + "\n\n")
@@ -98,7 +98,7 @@ func writeHistory(b *strings.Builder, only string) {
 			key = "`" + e.key + "`"
 			nonce = strconv.FormatUint(e.nonce, 10)
 		}
-		b.WriteString("| " + strconv.FormatInt(e.height, 10) + " | " + e.kind + " | " + e.id + " | " +
+		b.WriteString("| " + strconv.FormatInt(e.height, 10) + " | " + e.kind + " | [" + pqid.ShortID(e.id) + "](" + webPath(e.id) + ") | " +
 			string(e.other) + " | " + amt(e.amount) + " | " + key + " | " + nonce + " |\n")
 	}
 	if n == 0 {

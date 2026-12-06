@@ -60,6 +60,7 @@ func TestPost(cur realm, t *testing.T) {
 		uassert.False(t, strings.Contains(page, raw), "text rendered raw: "+raw)
 	}
 	uassert.True(t, strings.Contains(page, pqid.KeyID(k4)))
+	uassert.True(t, strings.Contains(page, "| ["+pqid.ShortID(sa)+"](/r/slhgno/pqid:"+sa+") |"), "abbreviated author")
 }
 
 // TestPages fills the board with synthetic posts.

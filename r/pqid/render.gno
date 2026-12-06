@@ -72,11 +72,11 @@ func Render(path string) string {
 	if len(page.Items) == 0 {
 		b.WriteString("None on this page.\n\n")
 	} else {
-		b.WriteString("| ID | kind | status | key ID |\n|---|---|---|---|\n")
+		b.WriteString("| ID (abbreviated; the link has the full ID) | kind | status | epoch | key ID |\n|---|---|---|---|---|\n")
 		for _, it := range page.Items {
 			rec := it.Value.(*record)
-			b.WriteString("| [" + it.Key + "](" + webPath(it.Key) + ") | " + rec.kind + " | " + Status(it.Key) +
-				" | `" + KeyID(rec.pk) + "` |\n")
+			b.WriteString("| [" + ShortID(it.Key) + "](" + webPath(it.Key) + ") | " + rec.kind + " | " + Status(it.Key) +
+				" | " + strconv.FormatUint(rec.epoch, 10) + " | `" + KeyID(rec.pk) + "` |\n")
 		}
 		b.WriteString("\n" + page.Picker(path) + "\n\n")
 	}
@@ -89,14 +89,18 @@ func Render(path string) string {
 	b.WriteString("`" + ParamSHA2128s + "` (7,856-byte signatures) or `" + ParamSHA2128f + "` (17,088 bytes). ")
 	b.WriteString("Message (`lp(x)` = 4-byte big-endian length, then x):\n\n")
 	b.WriteString("    lp(chain ID) || lp(\"" + selfPath + "\") || lp(action) || lp(caller realm)\n")
-	b.WriteString("    || lp(ID) || u64be(nonce) || u64be(deadline) || lp(payload)\n\n")
-	b.WriteString("The deadline is the last block height at which the signature is accepted.\n\n")
-	b.WriteString("| action | caller realm | nonce | payload | signed by |\n|---|---|---|---|---|\n")
-	b.WriteString("| `bind`, `register` | empty | 0 | lp(parameter set) \\|\\| public key | the new key |\n")
-	b.WriteString("| `rotate` | empty | registry counter | lp(new parameter set) \\|\\| new public key | the current key |\n")
-	b.WriteString("| `rotate-new` | empty | registry counter | same as `rotate` | the new key |\n")
-	b.WriteString("| `revoke` | empty | registry counter | empty | the current key |\n")
-	b.WriteString("| `authorize` | path of the realm calling `Authorize` | that realm's nonce for the ID | chosen by that realm | the current key |\n\n")
+	b.WriteString("    || lp(ID) || u64be(epoch) || key ID (32 bytes) || u64be(nonce)\n")
+	b.WriteString("    || u64be(deadline) || lp(payload)\n\n")
+	b.WriteString("The epoch is the identity's number of rotations and the key ID is SHA-256 of its current public ")
+	b.WriteString("key, so no signature made before a rotation is accepted after it. The deadline is the last block ")
+	b.WriteString("height at which the signature is accepted, at most " + strconv.Itoa(MaxDeadlineWindow) +
+		" blocks after the height at which it is used.\n\n")
+	b.WriteString("| action | caller realm | epoch, key ID | nonce | payload | signed by |\n|---|---|---|---|---|---|\n")
+	b.WriteString("| `bind`, `register` | empty | 0, the new key | 0 | lp(parameter set) \\|\\| public key | the new key |\n")
+	b.WriteString("| `rotate` | empty | current | registry counter | lp(new parameter set) \\|\\| new public key | the current key |\n")
+	b.WriteString("| `rotate-new` | empty | current | registry counter | same as `rotate` | the new key |\n")
+	b.WriteString("| `revoke` | empty | current | registry counter | empty | the current key |\n")
+	b.WriteString("| `authorize` | path of the realm calling `Authorize` | current | that realm's nonce for the ID | chosen by that realm | the current key |\n\n")
 	b.WriteString("Chain ID here: `" + runtime.ChainID() + "`. Do not build the message by hand: query ")
 	b.WriteString("`DigestBind`, `DigestRegister`, `DigestRotate`, `DigestRotateNew`, `DigestRevoke` or ")
 	b.WriteString("`DigestAuthorize` with `vm/qeval`; they return it in base64 with the current nonce.\n\n")
@@ -127,11 +131,11 @@ func renderIdentity(id string) string {
 	b.WriteString("| parameter set | " + rec.paramSet + " |\n")
 	b.WriteString("| key ID | `" + KeyID(rec.pk) + "` |\n")
 	b.WriteString("| public key (base64) | `" + encodeB64(rec.pk) + "` |\n")
+	b.WriteString("| epoch (rotations) | " + strconv.FormatUint(rec.epoch, 10) + " |\n")
 	b.WriteString("| registry nonce (rotate, revoke) | " + strconv.FormatUint(rec.nonce, 10) + " |\n")
 	b.WriteString("| created at height | " + strconv.FormatInt(rec.createdAt, 10) + " |\n")
 	b.WriteString("| last change at height | " + strconv.FormatInt(rec.updatedAt, 10) + " |\n")
-	b.WriteString("| authorizations | " + strconv.FormatUint(rec.uses, 10) + " |\n")
-	b.WriteString("| rotations | " + strconv.Itoa(rec.rotations) + " |\n\n")
+	b.WriteString("| authorizations | " + strconv.FormatUint(rec.uses, 10) + " |\n\n")
 	b.WriteString(irreversible)
 
 	b.WriteString("## Next nonce per realm\n\n")
@@ -169,7 +173,7 @@ func writeEvents(b *strings.Builder, only string) {
 		if e.caller != "" {
 			realmCol = "`" + e.caller + "`"
 		}
-		b.WriteString("| " + strconv.FormatInt(e.height, 10) + " | " + e.action + " | [" + e.id + "](" +
+		b.WriteString("| " + strconv.FormatInt(e.height, 10) + " | " + e.action + " | [" + ShortID(e.id) + "](" +
 			webPath(e.id) + ") | " + realmCol + " | " + strconv.FormatUint(e.nonce, 10) + " | `" + e.key + "` |\n")
 	}
 	if n == 0 {
