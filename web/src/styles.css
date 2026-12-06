@@ -1354,3 +1354,16 @@ input[type='checkbox'] {
     gap: 0.4rem;
   }
 }
+
+@media (max-width: 420px) {
+  .legend {
+    font-size: 0.8rem;
+  }
+  .legend .mono {
+    font-size: 0.66rem;
+  }
+  .legend td.nowrap {
+    white-space: normal;
+    word-break: break-all;
+  }
+}

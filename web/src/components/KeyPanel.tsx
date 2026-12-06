@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useIdentity } from '../state/identity';
 import { useSignedCall } from '../state/useCall';
 import { FlowLog } from './FlowLog';
-import { client } from '../chain';
+import { client, isPreview } from '../chain';
 import { config } from '../chain/config';
 import { deadlineFromNow, registerSpec } from '../flows/signedCall';
 import { listKeys, parseKeyFile, type StoredKey } from '../crypto/keystore';
@@ -124,14 +124,17 @@ export function KeyPanel() {
             onClick={register}
             disabled={reg.state.step !== 'idle' && reg.state.step !== 'done' && reg.state.step !== 'error'}
           >
-            Register it (relayed)
+            {isPreview ? 'Register it (preview)' : 'Register it (relayed)'}
           </button>
         )}
         {ident?.keygenMs != null && (
           <span className="mono small">keygen {Math.round(ident.keygenMs)} ms</span>
         )}
       </div>
-      <FlowLog state={reg.state} title="Register · pqid.Register, submitted by the relayer" />
+      <FlowLog
+        state={reg.state}
+        title={`Register · pqid.Register${isPreview ? ', simulated' : ', submitted by the relayer'}`}
+      />
 
       <details className="custody">
         <summary>Keep, export or import this key</summary>

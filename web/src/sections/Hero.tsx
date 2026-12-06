@@ -67,7 +67,7 @@ export function Hero() {
           proportion to the hashes each took. Bark: the public key root, which the last ring must equal.
         </figcaption>
       </figure>
-      <details className="hero-legend">
+      <details className="hero-legend" open>
         <summary>
           Read the section ring by ring ({trace.ok ? trace.totalHashes.toLocaleString('en-US') : 0} SHA-256
           calls)

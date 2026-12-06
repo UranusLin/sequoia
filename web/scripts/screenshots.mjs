@@ -37,9 +37,10 @@ async function waitUp() {
 }
 
 const offsite = [];
+const overflow = [];
 const timings = {};
 
-async function shoot(browser, vp, tag) {
+async function shoot(browser, vp, tag, save = true) {
   const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 1 });
   const page = await ctx.newPage();
   page.on('request', (r) => {
@@ -51,7 +52,11 @@ async function shoot(browser, vp, tag) {
   await page.goto(URL_, { waitUntil: 'networkidle' });
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(3200); // the hero's rings ink in
-  const snap = (name) => page.screenshot({ path: join(out, `${name}-${tag}.png`) });
+  const snap = async (name) => {
+    const [sw, iw] = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
+    if (sw > iw) overflow.push(`${tag} ${name}: page is ${sw}px wide in a ${iw}px viewport`);
+    if (save) await page.screenshot({ path: join(out, `${name}-${tag}.png`) });
+  };
   const at = async (sel, offset = 0) => {
     await page.evaluate(
       ([s, o]) => {
@@ -120,8 +125,13 @@ try {
   const browser = await chromium.launch();
   await shoot(browser, { width: 1440, height: 900 }, 'desktop');
   await shoot(browser, { width: 390, height: 844 }, 'mobile');
+  await shoot(browser, { width: 375, height: 812 }, 'w375', false); // overflow check only
   await browser.close();
   console.log('timings', JSON.stringify(timings));
+  if (overflow.length) {
+    console.error('Horizontal overflow:', overflow);
+    process.exitCode = 1;
+  } else console.log('No horizontal overflow at 1440, 390 or 375 px.');
   if (offsite.length) {
     console.error('Off-site requests:', offsite);
     process.exitCode = 1;

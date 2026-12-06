@@ -5,7 +5,12 @@ import { isPreview } from '../chain';
 const fmtGas = (n: number) => n.toLocaleString('en-US');
 
 const steps = [
-  ['digest', 'Fetch the bytes to sign from the realm (vm/qeval)'],
+  [
+    'digest',
+    isPreview
+      ? "Fetch the bytes to sign from the realm's Digest helper (simulated)"
+      : 'Fetch the bytes to sign from the realm (vm/qeval)',
+  ],
   ['check', 'Decode them; check chain, realm, identity, deadline, payload'],
   ['sign', 'Sign with SLH-DSA-SHA2-128s in a worker'],
   ['relay', isPreview ? 'Submit (offline preview: simulated, not a chain)' : 'Submit through the relayer'],

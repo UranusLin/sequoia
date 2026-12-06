@@ -92,7 +92,9 @@ export function Board() {
     >
       <p>
         Generate an SLH-DSA key in this page, register it as a standalone identity, and post. You never hold
-        an account or pay gas: the relayer submits each signed call. The key stays in this tab.
+        an account or pay gas: the relayer submits each signed call
+        {isPreview ? ' (in this offline preview, the page simulates the realms)' : ''}. The key stays in this
+        tab.
       </p>
       <ol className="steps-inline">
         <li>Generate a key</li>

@@ -14,6 +14,7 @@ const C = 300;
 const CORE_R = 54;
 const RINGS_OUT = 248;
 const BARK_OUT = 284;
+const MAX_R = 292; // the measurement rule extends 16 beyond the bark; viewBox half-width is 310
 const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII'];
 const STEPS = 180;
 const TAU = Math.PI * 2;
@@ -97,7 +98,12 @@ export function CrossSection({ trace, reference, playKey, animate = true, title,
     );
     radii.push(BARK_OUT);
     const layers = t ? [t.core.out, ...t.rings.map((r) => r.out), t.bark.expected] : radii.map(() => null);
-    const shapes = boundaries(radii, layers, t ? t.digest.out : null);
+    const raw = boundaries(radii, layers, t ? t.digest.out : null);
+    // Scale down if the eccentric, wobbly bark would leave the drawing area.
+    let max = 0;
+    for (let i = 0; i < STEPS; i++) max = Math.max(max, raw[raw.length - 1]((i / STEPS) * TAU));
+    const k = Math.min(1, MAX_R / max);
+    const shapes: Shape[] = raw.map((f) => (th) => f(th) * k);
     return { shapes, paths: shapes.map(pathOf) };
   }, [t]);
 

@@ -152,20 +152,27 @@ export function Verify() {
             <span>Public key (32 bytes)</span>
             <input value={inp.pk} onChange={set('pk')} spellCheck={false} className="mono" />
           </label>
-          <label className="field">
+          <div className="field">
             <span>
-              Message{' '}
-              <span className="check">
+              <label htmlFor="verify-msg">Message</label>
+              <label className="check">
                 <input
                   type="checkbox"
                   checked={inp.msgIsText}
                   onChange={(e) => setInp({ ...inp, msgIsText: e.target.checked })}
                 />{' '}
                 as text
-              </span>
+              </label>
             </span>
-            <textarea rows={2} value={inp.msg} onChange={set('msg')} spellCheck={false} className="mono" />
-          </label>
+            <textarea
+              id="verify-msg"
+              rows={2}
+              value={inp.msg}
+              onChange={set('msg')}
+              spellCheck={false}
+              className="mono"
+            />
+          </div>
           <label className="field">
             <span>Signature (7,856 bytes)</span>
             <textarea rows={3} value={inp.sig} onChange={set('sig')} spellCheck={false} className="mono" />
