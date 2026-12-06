@@ -1,9 +1,11 @@
-// One signed call, the way tools/pqsign does it: ask the realm's Digest helper
-// for the exact bytes (vm/qeval), decode them, refuse unless every field is
-// what the user asked for and the nonce, epoch and key agree with the
-// registry's read functions, sign in the worker, solve the relayer's proof of
-// work if the call needs one (Register), then hand the arguments to the
-// relayer. The secret key never leaves the browser.
+// One signed call, the way tools/pqsign does it: solve the relayer's proof of
+// work first if the call needs one (Register), then ask the realm's Digest
+// helper for the exact bytes (vm/qeval), decode them, refuse unless every
+// field is what the user asked for and the nonce, epoch and key agree with
+// the registry's read functions, sign in the worker, and hand the arguments
+// to the relayer. The proof of work comes first so that the signature's
+// short deadline only has to cover signing and submitting, however long a
+// slow device takes to solve. The secret key never leaves the browser.
 import { sha256 } from '@noble/hashes/sha2.js';
 import { equalBytes, fromB64, toB64, utf8 } from '../lib/bytes';
 import { checkMessage, goString, keyPayload, parseMessage, type PqidMessage } from '../lib/message';
@@ -18,14 +20,14 @@ import {
   type RelayResult,
 } from '../chain/types';
 import { workerPow } from '../crypto/signer';
-import type { PowProgress, PowSolution } from '../lib/pow';
+import { checkDifficulty, type PowProgress, type PowSolution } from '../lib/pow';
 
 export type Signer = {
   pk: Uint8Array;
   sign(msg: Uint8Array): Promise<Uint8Array>;
 };
 
-export type Step = 'digest' | 'check' | 'sign' | 'pow' | 'relay' | 'done';
+export type Step = 'pow' | 'digest' | 'check' | 'sign' | 'relay' | 'done';
 
 /** What the check was made against, shown in the flow log. */
 export type CheckContext = { height: number; window: number };
@@ -64,8 +66,9 @@ export type CallSpec = {
  * node that lies consistently (the cross-check below asks the same node), and
  * on how long a signed call can sit with a relayer. 40 blocks is about two
  * minutes at 3 s per block (80 s on the 2 s dev stack); pqsign's default is
- * 100. Enough to sign (about 2.5 s), solve a proof of work (a few seconds) and
- * submit, or to copy the gnokey command and send it yourself.
+ * 100. Enough to sign (about 2.5 s) and submit, or to copy the gnokey command
+ * and send it yourself. A proof of work is solved before the deadline is
+ * chosen, so it does not eat into these blocks.
  */
 export const TTL = 40;
 
@@ -74,7 +77,31 @@ export type PowSolver = (
   token: Uint8Array,
   bits: number,
   onProgress: (p: { tried: number; ms: number }) => void,
+  opts?: { signal?: AbortSignal; expiresAt?: number },
 ) => Promise<{ nonce: string; tried: number; ms: number }>;
+
+/**
+ * Asks the relayer for a challenge bound to subject and solves it. A
+ * difficulty outside 1-40 bits is refused before any hashing.
+ */
+export async function solveChallenge(
+  client: ChainClient,
+  subject: string,
+  onProgress: (p: PowProgress) => void,
+  powSolver: PowSolver = workerPow,
+  signal?: AbortSignal,
+): Promise<PowSolution> {
+  if (!client.powChallenge) throw new ChainError('this client has no relayer to ask for a challenge');
+  const ch = await client.powChallenge(subject);
+  const bits = checkDifficulty(ch.difficulty);
+  onProgress({ tried: 0, ms: 0, bits });
+  const r = await powSolver(fromB64(ch.challenge), bits, (p) => onProgress({ ...p, bits }), {
+    signal,
+    expiresAt: ch.expiresAt,
+  });
+  onProgress({ tried: r.tried, ms: r.ms, bits, done: true });
+  return { challenge: ch.challenge, nonce: r.nonce };
+}
 
 export async function signedCall(
   client: ChainClient,
@@ -83,7 +110,21 @@ export async function signedCall(
   signer: Signer,
   onStep: (s: Step, m?: PqidMessage, c?: CheckContext, p?: PowProgress) => void = () => {},
   powSolver: PowSolver = workerPow,
+  pre: { pow?: PowSolution; signal?: AbortSignal } = {},
 ): Promise<SignedCallResult> {
+  // The proof of work first (unless the caller solved it before choosing
+  // the deadline, as useSignedCall does).
+  let pow = pre.pow;
+  if (!pow && spec.powSubject && client.powChallenge) {
+    onStep('pow');
+    pow = await solveChallenge(
+      client,
+      spec.powSubject,
+      (p) => onStep('pow', undefined, undefined, p),
+      powSolver,
+      pre.signal,
+    );
+  }
   onStep('digest');
   const raw = await client.eval(spec.digestRealm ?? spec.realm, spec.digest);
   const messageBytes = fromB64(evalString(raw));
@@ -106,17 +147,6 @@ export async function signedCall(
   if (bad.length) throw new ChainError(`refused to sign: ${bad.join('; ')}`);
   onStep('sign', message);
   const sig = await signer.sign(messageBytes);
-  let pow: PowSolution | undefined;
-  if (spec.powSubject && client.powChallenge) {
-    const ch = await client.powChallenge(spec.powSubject);
-    const bits = ch.difficulty;
-    onStep('pow', message, undefined, { tried: 0, ms: 0, bits });
-    const r = await powSolver(fromB64(ch.challenge), bits, (p) =>
-      onStep('pow', message, undefined, { ...p, bits }),
-    );
-    onStep('pow', message, undefined, { tried: r.tried, ms: r.ms, bits, done: true });
-    pow = { challenge: ch.challenge, nonce: r.nonce };
-  }
   onStep('relay', message);
   const relay = await client.relay(
     spec.realm,

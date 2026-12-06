@@ -1,10 +1,12 @@
 // Runs one signed call and exposes its progress for FlowLog.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { workerPow } from '../crypto/signer';
 import { client as defaultClient } from '../chain';
 import { config } from '../chain/config';
 import type { ChainClient } from '../chain/types';
 import {
   signedCall,
+  solveChallenge,
   type CallSpec,
   type CheckContext,
   type SignedCallResult,
@@ -12,7 +14,7 @@ import {
   type Step,
 } from '../flows/signedCall';
 import type { PqidMessage } from '../lib/message';
-import type { PowProgress } from '../lib/pow';
+import type { PowProgress, PowSolution } from '../lib/pow';
 
 export type CallState = {
   step: Step | 'idle' | 'error';
@@ -30,6 +32,8 @@ export type CallState = {
   preview: boolean;
   /** The relayer's proof of work, while it runs and once solved (Register). */
   pow?: PowProgress;
+  /** This call needs a proof of work (known before the spec is built). */
+  needsPow?: boolean;
 };
 
 export function useSignedCall(client: ChainClient = defaultClient) {
@@ -43,10 +47,26 @@ export function useSignedCall(client: ChainClient = defaultClient) {
     };
   }, []);
 
-  /** `spec` may be a function, so that errors while building it (a node that is down) land in the log too. */
+  const abort = useRef<AbortController | null>(null);
+  /** Stops a running proof of work (the Cancel button). */
+  const cancel = useCallback(() => abort.current?.abort(), []);
+
+  /**
+   * `spec` may be a function, so that errors while building it (a node that
+   * is down) land in the log too. With `powSubject` (Register), the proof of
+   * work is solved before the spec is built, so its deadline is chosen only
+   * once the slow part is over.
+   */
   const run = useCallback(
-    async (specOrBuild: CallSpec | (() => Promise<CallSpec>), signer: Signer) => {
-      setS({ step: 'digest', preview });
+    async (
+      specOrBuild: CallSpec | (() => Promise<CallSpec>),
+      signer: Signer,
+      opts: { powSubject?: string } = {},
+    ) => {
+      const ctrl = new AbortController();
+      abort.current = ctrl;
+      const powFirst = !!opts.powSubject && !!client.powChallenge;
+      setS({ step: powFirst ? 'pow' : 'digest', preview, needsPow: powFirst });
       let t0 = 0;
       const timed: Signer = {
         pk: signer.pk,
@@ -57,32 +77,48 @@ export function useSignedCall(client: ChainClient = defaultClient) {
           return sig;
         },
       };
+      const onStep = (step: Step, message?: PqidMessage, context?: CheckContext, pow?: PowProgress) => {
+        if (!alive.current) return;
+        setS((p) => ({
+          ...p,
+          step,
+          message: message ?? p.message,
+          context: context ?? p.context,
+          pow: pow ?? p.pow,
+          needsPow: p.needsPow || step === 'pow',
+          signStarted: step === 'sign' ? performance.now() : p.signStarted,
+        }));
+      };
       try {
+        let pow: PowSolution | undefined;
+        if (powFirst)
+          pow = await solveChallenge(
+            client,
+            opts.powSubject!,
+            (p) => onStep('pow', undefined, undefined, p),
+            workerPow,
+            ctrl.signal,
+          );
         const spec = typeof specOrBuild === 'function' ? await specOrBuild() : specOrBuild;
         if (alive.current) setS((p) => ({ ...p, spec }));
-        const result = await signedCall(client, config.realms, spec, timed, (step, message, context, pow) => {
-          if (!alive.current) return;
-          setS((p) => ({
-            ...p,
-            step,
-            message: message ?? p.message,
-            context: context ?? p.context,
-            pow: pow ?? p.pow,
-            signStarted: step === 'sign' ? performance.now() : p.signStarted,
-          }));
+        const result = await signedCall(client, config.realms, spec, timed, onStep, workerPow, {
+          pow,
+          signal: ctrl.signal,
         });
         if (alive.current) setS((p) => ({ ...p, step: 'done', result }));
         return result;
       } catch (e) {
         if (alive.current) setS((p) => ({ ...p, step: 'error', error: (e as Error).message, cause: e }));
         return null;
+      } finally {
+        if (abort.current === ctrl) abort.current = null;
       }
     },
     [client, preview],
   );
 
   const reset = useCallback(() => setS({ step: 'idle', preview }), [preview]);
-  return { state: s, run, reset };
+  return { state: s, run, reset, cancel };
 }
 
 /** Elapsed milliseconds since `start`, updated every 100 ms while `active`. */

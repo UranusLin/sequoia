@@ -7,7 +7,7 @@ import { solve } from '../lib/pow';
 export type WorkerRequest =
   | { seq: number; op: 'keygen' }
   | { seq: number; op: 'sign'; sk: Uint8Array; msg: Uint8Array; ctx?: string }
-  | { seq: number; op: 'pow'; token: Uint8Array; bits: number };
+  | { seq: number; op: 'pow'; token: Uint8Array; bits: number; stopAt?: number };
 
 export type WorkerResponse =
   | {
@@ -37,8 +37,16 @@ self.onmessage = (e: MessageEvent<WorkerRequest>) => {
         sk,
       } satisfies WorkerResponse);
     } else if (req.op === 'pow') {
-      const r = solve(req.token, req.bits, (tried, ms) =>
-        self.postMessage({ seq: req.seq, progress: { tried, ms } } satisfies WorkerResponse),
+      const stopAt = req.stopAt;
+      const r = solve(
+        req.token,
+        req.bits,
+        (tried, ms) => self.postMessage({ seq: req.seq, progress: { tried, ms } } satisfies WorkerResponse),
+        250,
+        () =>
+          stopAt != null && Date.now() > stopAt
+            ? 'The challenge expired before a solution was found; try again for a new one.'
+            : null,
       );
       self.postMessage({
         seq: req.seq,

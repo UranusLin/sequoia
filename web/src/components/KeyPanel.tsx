@@ -38,9 +38,11 @@ export function KeyPanel() {
 
   async function register() {
     if (!ident || !signer) return;
+    // The proof of work runs first; the deadline is read from the chain only after it.
     const r = await reg.run(
       async () => registerSpec(config.realms, ident.pk, await deadlineFromNow(client)),
       signer,
+      { powSubject: toB64(ident.pk) },
     );
     if (r) setRegistered(true);
   }
@@ -151,6 +153,7 @@ export function KeyPanel() {
       </div>
       <FlowLog
         state={reg.state}
+        onCancel={reg.cancel}
         title={`Register · pqid.Register${isPreview ? ', simulated' : ', submitted by the relayer'}`}
       />
 

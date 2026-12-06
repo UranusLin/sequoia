@@ -1,6 +1,6 @@
-// Progress of one signed call: fetch the digest, check it, sign, relay. On a
-// failed relay it says what happened and how to submit the same signed call
-// without the relayer.
+// Progress of one signed call: (for Register) the relayer's proof of work,
+// then fetch the digest, check it, sign, relay. On a failed relay it says
+// what happened and how to submit the same signed call without the relayer.
 import { sha256 } from '@noble/hashes/sha2.js';
 import { fromUtf8, shortHex, toB64, toHex } from '../lib/bytes';
 import { powText, type PowProgress } from '../lib/pow';
@@ -15,6 +15,12 @@ const fmt = (n: number) => n.toLocaleString('en-US');
 const stepsFor = (preview: boolean) =>
   [
     [
+      'pow',
+      preview
+        ? 'Proof of work for the relayer (not needed: the preview has no relayer)'
+        : "Proof of work for the relayer's Register (bound to your public key), before anything is signed",
+    ],
+    [
       'digest',
       preview
         ? "Fetch the bytes to sign from the realm's Digest helper (simulated)"
@@ -22,24 +28,27 @@ const stepsFor = (preview: boolean) =>
     ],
     ['check', 'Decode them; check chain, realm, identity, key, deadline window, payload'],
     ['sign', 'Sign with SLH-DSA-SHA2-128s in a worker'],
-    [
-      'pow',
-      preview
-        ? 'Proof of work for the relayer (not needed: the preview has no relayer)'
-        : "Proof of work for the relayer's Register (bound to your public key)",
-    ],
     ['relay', preview ? 'Submit (offline preview: simulated, not a chain)' : 'Submit through the relayer'],
   ] as const;
-const order = ['digest', 'check', 'sign', 'pow', 'relay', 'done'];
 
-export function FlowLog({ state, title }: { state: CallState; title: string }) {
+export function FlowLog({
+  state,
+  title,
+  onCancel,
+}: {
+  state: CallState;
+  title: string;
+  /** Stops a running proof of work. */
+  onCancel?: () => void;
+}) {
   const elapsed = useElapsed(state.signStarted, state.step === 'sign');
   if (state.step === 'idle') return null;
   // Only Register needs a proof of work; other calls do not list the step.
-  const needsPow = state.spec?.powSubject != null;
+  const needsPow = powNeeded(state);
   const steps = stepsFor(state.preview).filter(([k]) => k !== 'pow' || needsPow);
-  const at = state.step === 'error' ? -1 : order.indexOf(state.step);
-  const failedAt = state.step === 'error' ? stepOfError(state) : -1;
+  const keys: string[] = steps.map(([k]) => k);
+  const at = state.step === 'error' ? -1 : state.step === 'done' ? keys.length : keys.indexOf(state.step);
+  const failedAt = state.step === 'error' ? keys.indexOf(stepOfError(state)) : -1;
   const m = state.message;
   const c = state.context;
   const r = state.result?.relay;
@@ -72,6 +81,16 @@ export function FlowLog({ state, title }: { state: CallState; title: string }) {
                   </span>
                 )}
                 {k === 'pow' && state.pow && status !== 'todo' && <PowLine p={state.pow} />}
+                {k === 'pow' && status === 'active' && onCancel && (
+                  <button
+                    type="button"
+                    className="link flow-cancel"
+                    onClick={onCancel}
+                    data-testid="pow-cancel"
+                  >
+                    Cancel
+                  </button>
+                )}
                 {k === 'check' && m && status !== 'todo' && isKeyAction(m.action) && (
                   <KeyBound payload={m.payload} action={m.action} />
                 )}
@@ -195,13 +214,15 @@ function SubmitYourself({ call }: { call: RelayCall }) {
   );
 }
 
-function stepOfError(s: CallState) {
-  if (!s.message) return 0;
-  if (s.error?.startsWith('refused to sign')) return 1;
-  if (s.signMs == null) return 2;
-  const needsPow = s.spec?.powSubject != null;
-  if (needsPow && !s.pow?.done) return 3;
-  return needsPow ? 4 : 3;
+const powNeeded = (s: CallState) => !!s.needsPow || s.spec?.powSubject != null;
+
+/** The step an error belongs to, from what the call got through before it. */
+function stepOfError(s: CallState): string {
+  if (powNeeded(s) && !s.pow?.done) return 'pow';
+  if (!s.message) return 'digest';
+  if (s.error?.startsWith('refused to sign')) return 'check';
+  if (s.signMs == null) return 'sign';
+  return 'relay';
 }
 
 const isKeyAction = (a: string) => ['register', 'bind', 'rotate', 'rotate-new'].includes(a);

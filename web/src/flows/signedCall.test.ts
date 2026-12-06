@@ -6,7 +6,7 @@ import { keygen, sign } from '../crypto/slh';
 import { fromB64, toB64 } from '../lib/bytes';
 import { encodeMessage } from '../lib/encode';
 import { parseMessage } from '../lib/message';
-import { solve } from '../lib/pow';
+import { MAX_POW_BITS, solve } from '../lib/pow';
 import { standaloneId, PARAM_128S } from '../lib/ids';
 import { MockChain } from '../chain/mock';
 import { defaultRealms as R } from '../chain/config';
@@ -17,6 +17,7 @@ import {
   postSpec,
   registerSpec,
   signedCall,
+  solveChallenge,
   TTL,
   type Signer,
   type Step,
@@ -99,7 +100,7 @@ describe('registry cross-check before signing', () => {
 });
 
 describe('proof of work for Register', () => {
-  it('solves the relayer challenge after signing and sends it with the call; other calls send none', async () => {
+  it('solves the relayer challenge before fetching the bytes to sign, and sends it with the call; other calls send none', async () => {
     const chain = new MockChain('dev', R, 1);
     const sent: (PowSolution | undefined)[] = [];
     const withRelayer = Object.create(chain) as MockChain & {
@@ -132,12 +133,39 @@ describe('proof of work for Register', () => {
       },
     );
     expect(subject).toBe(toB64(s.pk));
-    expect(steps.indexOf('sign')).toBeLessThan(steps.indexOf('pow'));
-    expect(steps.indexOf('pow')).toBeLessThan(steps.indexOf('relay'));
+    // The proof of work is over before the bytes to sign are fetched.
+    expect(steps.lastIndexOf('pow')).toBeLessThan(steps.indexOf('digest'));
+    expect(steps.indexOf('digest')).toBeLessThan(steps.indexOf('sign'));
+    expect(steps.indexOf('sign')).toBeLessThan(steps.indexOf('relay'));
     expect(sent[0]?.challenge).toBe(toB64(new TextEncoder().encode('tok')));
     const id = standaloneId(PARAM_128S, s.pk);
     await signedCall(withRelayer, R, postSpec(R, id, 'hi', await deadlineFromNow(chain)), s);
     expect(sent[1]).toBeUndefined();
     expect(fromB64(sent[0]!.challenge).length).toBe(3);
+  });
+});
+
+describe('proof-of-work difficulty cap', () => {
+  it('refuses a challenge above 40 bits (or not a whole number) before hashing anything', async () => {
+    const chain = new MockChain('dev', R, 1);
+    for (const difficulty of [255, MAX_POW_BITS + 1, 0, 21.5]) {
+      const hostile = Object.create(chain) as MockChain & {
+        powChallenge(s: string): Promise<{ challenge: string; difficulty: number; expiresAt: number }>;
+      };
+      hostile.powChallenge = async () => ({ challenge: toB64(new Uint8Array(91)), difficulty, expiresAt: 0 });
+      let hashed = false;
+      await expect(
+        solveChallenge(
+          hostile,
+          'pk',
+          () => {},
+          async () => {
+            hashed = true;
+            return { nonce: '0', tried: 0, ms: 0 };
+          },
+        ),
+      ).rejects.toThrow(/refuses anything outside 1-40 bits/);
+      expect(hashed).toBe(false);
+    }
   });
 });

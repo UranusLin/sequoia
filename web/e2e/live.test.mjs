@@ -55,24 +55,48 @@ async function sequence(addr) {
   return /"sequence":\s*"(\d+)"/.exec(out)?.[1];
 }
 
+async function height() {
+  const r = await fetch(`${RPC}/status`);
+  return Number((await r.json()).result.sync_info.latest_block_height);
+}
+
 async function newPage() {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await ctx.newPage();
   const offsite = [];
   const relays = [];
+  // The order of the requests a register makes: challenge, then the Digest helper, then relay.
+  const order = [];
   page.on('request', (r) => {
     const u = new URL(r.url());
     if (!['127.0.0.1', 'localhost'].includes(u.hostname) && !['data:', 'blob:'].includes(u.protocol))
       offsite.push(r.url());
     if (u.pathname === '/v1/relay' && r.method() === 'POST') relays.push(r);
+    if (u.pathname === '/v1/challenge' && u.origin === new URL(RELAYER).origin) {
+      const at = { what: 'challenge' };
+      order.push(at);
+      height().then((h) => (at.height = h));
+    }
+    if (u.pathname === '/v1/relay') order.push({ what: 'relay', body: r.postData() });
+    if (r.method() === 'POST' && r.postData()?.includes('abci_query')) {
+      const data = JSON.parse(r.postData()).params?.data;
+      if (data && Buffer.from(data, 'base64').toString().includes('.DigestRegister('))
+        order.push({ what: 'digest' });
+    }
   });
   page.on('pageerror', (e) => console.error('page error:', e.message));
   await page.goto(BASE, { waitUntil: 'networkidle' });
-  return { ctx, page, offsite, relays };
+  return { ctx, page, offsite, relays, order };
 }
 
-/** Generates a key in the page and registers it through the relayer. Returns the ID. */
-async function register(page) {
+/**
+ * Generates a key in the page and registers it through the relayer. Returns
+ * the ID. With `order` (from newPage), checks that the proof of work came
+ * first: the challenge was asked for before the bytes to sign were fetched,
+ * and the signature's deadline is 40 blocks above a height read after the
+ * challenge, so the solve did not eat into it.
+ */
+async function register(page, order) {
   await page.locator('#board').scrollIntoViewIfNeeded();
   await page.getByRole('button', { name: /^Generate a key/ }).click();
   await page.getByRole('button', { name: /Register it \(relayed\)/ }).click();
@@ -88,16 +112,29 @@ async function register(page) {
     (await page.locator('.keypanel [data-testid=key-bound]').textContent()).includes(pk),
     'key bound shown',
   );
-  results.pow.push({
-    for: 'relayer Register',
-    ...powOf(await page.locator('.keypanel [data-testid=pow-progress]').textContent()),
-  });
+  const pow = powOf(await page.locator('.keypanel [data-testid=pow-progress]').textContent());
+  results.pow.push({ for: 'relayer Register', ...pow });
+  if (order) {
+    const what = order.map((o) => o.what);
+    const ch = what.lastIndexOf('challenge');
+    assert.ok(ch >= 0 && ch < what.lastIndexOf('digest'), `proof of work before the digest: ${what}`);
+    assert.ok(what.lastIndexOf('digest') < what.lastIndexOf('relay'), `digest before relay: ${what}`);
+    const deadline = Number(JSON.parse(order.findLast((o) => o.what === 'relay').body).args[2]);
+    const h0 = order[ch].height;
+    assert.ok(
+      h0 > 0 && deadline >= h0 + 40,
+      `deadline ${deadline} chosen after the solve (height ${h0} at the challenge)`,
+    );
+    results.pow.at(-1).deadlineAboveChallengeHeight = deadline - h0;
+  }
+  // The flow log lists the proof of work first.
+  assert.match(await page.locator('.keypanel .flow-steps li').first().textContent(), /^Proof of work/);
   return id;
 }
 
-/** "22 bits (about 4,194,304 hashes on average) · 1,234,567 tried · 1,100,000/s · 1.1 s · solved" */
+/** "21 bits (about 2,097,152 hashes on average) · 1,234,567 tried · 460,000/s · 2.7 s elapsed · solved" */
 function powOf(text) {
-  const m = /(\d+) bits .*· ([\d,]+) tried.* · ([\d.]+) s · solved/.exec(text);
+  const m = /(\d+) bits .*· ([\d,]+) tried.* · ([\d.]+) s elapsed · solved/.exec(text);
   assert.ok(m, `proof of work not solved: ${text}`);
   return { bits: Number(m[1]), tried: Number(m[2].replace(/,/g, '')), seconds: Number(m[3]) };
 }
@@ -131,9 +168,9 @@ after(async () => {
 });
 
 test('board: key, register through the relayer, sign, post, read back from the realm', async () => {
-  const { ctx, page, offsite } = await newPage();
+  const { ctx, page, offsite, order } = await newPage();
   await page.locator('.netstate-live .dot-ok').waitFor({ timeout: 15_000 });
-  const id = await register(page);
+  const id = await register(page, order);
   const text = `live e2e post ${Date.now()}`;
   await page.locator('.compose textarea').fill(text);
   await page.getByRole('button', { name: 'Sign and post' }).click();
@@ -472,5 +509,45 @@ test('council and admin: live read-only state; walkthroughs run in the simulator
     await abci('vm/qeval', `${env.VITE_REALM_PQCONFIG}.Message()`),
     /Set by the demo admin's post-quantum key/,
   );
+  await ctx.close();
+});
+
+/** Rewrites the difficulty in the relayer's challenge answers. */
+async function forceDifficulty(page, bits) {
+  await page.route(
+    (u) => u.pathname === '/v1/challenge' && u.origin === new URL(RELAYER).origin,
+    async (route) => {
+      const res = await route.fetch();
+      const body = await res.json();
+      await route.fulfill({ response: res, json: { ...body, difficulty: bits } });
+    },
+  );
+}
+
+test('proof of work: a hostile difficulty is refused at once; a long one can be cancelled; nothing is signed or sent', async () => {
+  const { ctx, page, relays, order } = await newPage();
+  await page.locator('#board').scrollIntoViewIfNeeded();
+  await page.getByRole('button', { name: /^Generate a key/ }).click();
+  await forceDifficulty(page, 255);
+  await page.getByRole('button', { name: /Register it \(relayed\)/ }).click();
+  const err = page.locator('.keypanel .flow-error');
+  await err.waitFor({ timeout: 15_000 });
+  assert.match(await err.textContent(), /asks for 255 bits.*refuses anything outside 1-40 bits/);
+  await page.unrouteAll();
+  // 34 bits: about 2^34 hashes, hours in a browser. Cancel it.
+  await forceDifficulty(page, 34);
+  await page.getByRole('button', { name: /Register it \(relayed\)/ }).click();
+  const progress = page.locator('.keypanel [data-testid=pow-progress]');
+  await progress.filter({ hasText: 'expected at this rate' }).waitFor({ timeout: 15_000 });
+  assert.match(await progress.textContent(), /34 bits .* elapsed of about .* expected at this rate/);
+  await page.getByTestId('pow-cancel').click();
+  await err.waitFor({ timeout: 5_000 });
+  assert.match(await err.textContent(), /Proof of work cancelled\. Nothing was signed or sent\./);
+  assert.equal(relays.length, 0, 'nothing relayed');
+  assert.ok(!order.some((o) => o.what === 'digest'), 'no bytes to sign were fetched');
+  // The worker is usable again: a normal registration goes through.
+  await page.unrouteAll();
+  await page.getByRole('button', { name: /Register it \(relayed\)/ }).click();
+  await page.locator('.keypanel .ok').waitFor({ timeout: SIGN_TIMEOUT });
   await ctx.close();
 });

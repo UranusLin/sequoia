@@ -3,7 +3,7 @@
 // chain configured, vault and notary run live; council and admin show the
 // chain's state read-only, plus a walkthrough on the in-page simulator that is
 // labelled as such.
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { client, isPreview, walkthrough } from '../chain';
 import { config } from '../chain/config';
 import type { MockChain } from '../chain/mock';
@@ -27,7 +27,7 @@ import { Code, Id, Note, Plate } from '../components/ui';
 import { goString } from '../lib/message';
 import { fromB64, toHex, utf8 } from '../lib/bytes';
 import { workerPow } from '../crypto/signer';
-import { powText, type PowChallenge, type PowProgress } from '../lib/pow';
+import { checkDifficulty, powText, type PowChallenge, type PowProgress } from '../lib/pow';
 import { workerKeygen } from '../crypto/signer';
 import { standaloneId, PARAM_128S } from '../lib/ids';
 import { keyValues, parseCouncil, parseNotary, type Attestation, type CouncilView } from '../lib/render';
@@ -79,7 +79,11 @@ type FundResult = {
  * identity, solved in the worker with progress, then one deposit, once per
  * identity ever.
  */
-async function demoFund(id: string, onPow: (p: PowProgress) => void): Promise<FundResult> {
+async function demoFund(
+  id: string,
+  onPow: (p: PowProgress) => void,
+  signal?: AbortSignal,
+): Promise<FundResult> {
   const base = config.demoFunderUrl.replace(/\/+$/, '');
   const post = async (path: string, body: unknown) => {
     let r: Response;
@@ -97,9 +101,12 @@ async function demoFund(id: string, onPow: (p: PowProgress) => void): Promise<Fu
     return j;
   };
   const ch = (await post('/v1/challenge', { action: 'fund', subject: id })) as unknown as PowChallenge;
-  const bits = ch.difficulty;
+  const bits = checkDifficulty(ch.difficulty);
   onPow({ tried: 0, ms: 0, bits });
-  const sol = await workerPow(fromB64(ch.challenge), bits, (p) => onPow({ ...p, bits }));
+  const sol = await workerPow(fromB64(ch.challenge), bits, (p) => onPow({ ...p, bits }), {
+    signal,
+    expiresAt: ch.expiresAt,
+  });
   onPow({ tried: sol.tried, ms: sol.ms, bits, done: true });
   return (await post('/v1/fund', {
     id,
@@ -141,15 +148,22 @@ export function Vault() {
     (client as MockChain).previewDeposit(ident.id, 5_000_000);
     refresh();
   }
+  const fundAbort = useRef<AbortController | null>(null);
   async function liveFund() {
     if (!ident) return;
     setFund({ busy: true });
     let last: PowProgress | undefined;
+    const ctrl = new AbortController();
+    fundAbort.current = ctrl;
     try {
-      const ok = await demoFund(ident.id, (pow) => {
-        last = pow;
-        setFund({ busy: true, pow });
-      });
+      const ok = await demoFund(
+        ident.id,
+        (pow) => {
+          last = pow;
+          setFund({ busy: true, pow });
+        },
+        ctrl.signal,
+      );
       setFund({ ok, pow: last });
     } catch (e) {
       setFund({ error: (e as Error).message, pow: last });
@@ -236,6 +250,16 @@ export function Vault() {
                 <span className="small mono" data-testid="fund-pow">
                   proof of work: {powText(fund.pow)}
                 </span>
+              )}
+              {fund.busy && fund.pow && !fund.pow.done && (
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => fundAbort.current?.abort()}
+                  data-testid="fund-pow-cancel"
+                >
+                  Cancel
+                </button>
               )}
               {fund.ok && (
                 <span className="small mono" data-testid="fund-ok">

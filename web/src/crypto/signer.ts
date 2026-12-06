@@ -1,6 +1,7 @@
 // Promise wrapper around the signing worker. Timings are reported so the UI
 // can show what the browser actually took.
 import type { WorkerRequest, WorkerResponse } from './signer.worker';
+import { checkDifficulty } from '../lib/pow';
 
 type Done = Extract<WorkerResponse, { ok: true }>;
 type Pending = {
@@ -45,7 +46,7 @@ function w(): Worker {
 type Req =
   | { op: 'keygen' }
   | { op: 'sign'; sk: Uint8Array; msg: Uint8Array; ctx?: string }
-  | { op: 'pow'; token: Uint8Array; bits: number };
+  | { op: 'pow'; token: Uint8Array; bits: number; stopAt?: number };
 
 function call(req: Req, op: Timing['op'], progress?: Pending['progress']) {
   const s = ++seq;
@@ -73,12 +74,53 @@ export async function workerSign(sk: Uint8Array, msg: Uint8Array): Promise<{ sig
   return { sig: r.sig!, ms: r.ms };
 }
 
-/** Solves a proof-of-work challenge in the worker, reporting hashes tried as it goes. */
+/** The error a cancelled proof of work rejects with. */
+export class CancelledError extends Error {
+  constructor() {
+    super('Proof of work cancelled. Nothing was signed or sent.');
+  }
+}
+
+/**
+ * Stops the worker: a search cannot be interrupted from outside, so the
+ * worker is terminated, every pending request is rejected, and the next
+ * request starts a fresh worker.
+ */
+function stopWorker() {
+  worker?.terminate();
+  worker = null;
+  const all = [...pending.values()];
+  pending.clear();
+  for (const p of all) p.reject(new CancelledError());
+}
+
+export type PowOptions = {
+  /** Aborting it stops the search (the Cancel button). */
+  signal?: AbortSignal;
+  /** The challenge's expiry, unix seconds: the search gives up after it. */
+  expiresAt?: number;
+};
+
+/**
+ * Solves a proof-of-work challenge in the worker, reporting hashes tried as
+ * it goes. Refuses a difficulty above MAX_POW_BITS before starting.
+ */
 export async function workerPow(
   token: Uint8Array,
   bits: number,
   onProgress?: (p: { tried: number; ms: number }) => void,
+  opts: PowOptions = {},
 ): Promise<{ nonce: string; tried: number; ms: number }> {
-  const r = await call({ op: 'pow', token, bits }, 'pow', onProgress);
-  return { nonce: r.nonce!, tried: r.tried!, ms: r.ms };
+  checkDifficulty(bits);
+  const { signal, expiresAt } = opts;
+  if (signal?.aborted) throw new CancelledError();
+  const onAbort = () => stopWorker();
+  signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    const stopAt = expiresAt ? expiresAt * 1000 : undefined;
+    const r = await call({ op: 'pow', token, bits, stopAt }, 'pow', onProgress);
+    return { nonce: r.nonce!, tried: r.tried!, ms: r.ms };
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+  }
 }
