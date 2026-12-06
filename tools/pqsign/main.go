@@ -19,7 +19,7 @@
 //	pqsign sign     -key alice.key -msg <base64 message from any Digest helper>
 //
 // Network flags (all actions except keygen, pubkey and sign): -remote,
-// -chainid, -pqid, -vault, -gnokey, -home, -gas-wanted, -gas-fee, -broadcast,
+// -chainid, -pqid, -vault, -gnokey, -home, -gas-wanted, -gas-fee, -simulate, -broadcast,
 // -insecure-password-stdin.
 package main
 
@@ -161,9 +161,9 @@ func cmdSign(args []string) error {
 }
 
 type netFlags struct {
-	remote, chainID, pqid, vault, gnokey, home, from, gasFee string
-	gasWanted                                                int64
-	broadcast, pwStdin                                       bool
+	remote, chainID, pqid, vault, gnokey, home, from, gasFee, simulate string
+	gasWanted                                                          int64
+	broadcast, pwStdin                                                 bool
 }
 
 func (n *netFlags) register(fs *flag.FlagSet) {
@@ -176,6 +176,7 @@ func (n *netFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&n.from, "from", "", "gnokey key name or address that submits the transaction")
 	fs.StringVar(&n.gasFee, "gas-fee", "1000000ugnot", "gas fee")
 	fs.Int64Var(&n.gasWanted, "gas-wanted", 300_000_000, "gas wanted")
+	fs.StringVar(&n.simulate, "simulate", "test", "gnokey -simulate mode: test, skip or only")
 	fs.BoolVar(&n.broadcast, "broadcast", false, "run gnokey maketx call instead of printing it")
 	fs.BoolVar(&n.pwStdin, "insecure-password-stdin", false, "pass -insecure-password-stdin to gnokey")
 }
@@ -265,7 +266,7 @@ func cmdAction(cmd string, args []string) error {
 		argv = append(argv, "-args", a)
 	}
 	argv = append(argv, "-gas-fee", n.gasFee, "-gas-wanted", strconv.FormatInt(n.gasWanted, 10),
-		"-broadcast", "-chainid", n.chainID, "-remote", n.remote)
+		"-broadcast", "-simulate", n.simulate, "-chainid", n.chainID, "-remote", n.remote)
 	if n.home != "" {
 		argv = append(argv, "-home", n.home)
 	}
