@@ -31,5 +31,8 @@ for (const [realm, names] of Object.entries(wanted)) {
     out.sigs[`${realm}/${n}`] = { realm, ...all[n] };
   }
 }
-writeFileSync(join(here, '..', 'src', 'fixtures', 'realm-fixtures.json'), JSON.stringify(out, null, 2) + '\n');
+writeFileSync(
+  join(here, '..', 'src', 'fixtures', 'realm-fixtures.json'),
+  JSON.stringify(out, null, 2) + '\n',
+);
 console.log(Object.keys(out.sigs).join('\n'));

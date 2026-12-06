@@ -49,7 +49,11 @@ describe('RpcChain (stubbed responses; not run against a node this round)', () =
     const c = new RpcChain('http://rpc', 'dev', 'http://relayer/', f);
     const r = await c.relay('gno.land/r/slhgno/pqboard', 'Post', ['pq1x', 'hi', '100', 'c2ln']);
     expect(calls[0].url).toBe('http://relayer/v1/relay');
-    expect(calls[0].body).toEqual({ realm: 'gno.land/r/slhgno/pqboard', func: 'Post', args: ['pq1x', 'hi', '100', 'c2ln'] });
+    expect(calls[0].body).toEqual({
+      realm: 'gno.land/r/slhgno/pqboard',
+      func: 'Post',
+      args: ['pq1x', 'hi', '100', 'c2ln'],
+    });
     expect(r).toEqual({ hash: 'AB12', height: 42, gasUsed: 54203429, preview: false });
   });
 });

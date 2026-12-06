@@ -10,6 +10,8 @@ export type RelayResult = {
   preview: boolean;
   /** For the preview: where the gas figure comes from. */
   gasNote?: string;
+  /** The call's return value, when the preview knows it (NewCouncil, Propose). */
+  returned?: number;
 };
 
 export type TxStatus =

@@ -18,7 +18,14 @@ describe('parseMessage', () => {
     expect(m.nonce).toBe(0n);
     expect(new TextDecoder().decode(m.payload).startsWith('post|')).toBe(true);
     expect(m.fields.map((f) => f.name)).toEqual([
-      'chain ID', 'pqid path', 'action', 'caller realm', 'identity', 'nonce', 'deadline', 'payload',
+      'chain ID',
+      'pqid path',
+      'action',
+      'caller realm',
+      'identity',
+      'nonce',
+      'deadline',
+      'payload',
     ]);
     expect(m.fields.at(-1)!.end).toBe(b.length);
   });
@@ -39,12 +46,19 @@ describe('parseMessage', () => {
   it('checkMessage lists every field that differs', () => {
     const m = parseMessage(fromB64(fixtures.sigs['pqboard/k4_p0'].msg));
     const want = {
-      chainId: 'dev', pqidPath: m.pqidPath, action: 'authorize', caller: m.caller, id: m.id,
-      deadline: Number(m.deadline), payload: m.payload,
+      chainId: 'dev',
+      pqidPath: m.pqidPath,
+      action: 'authorize',
+      caller: m.caller,
+      id: m.id,
+      deadline: Number(m.deadline),
+      payload: m.payload,
     };
     expect(checkMessage(m, want)).toEqual([]);
     expect(checkMessage(m, { ...want, payload: utf8('post|other') })).toHaveLength(1);
-    expect(checkMessage(m, { ...want, chainId: 'test5', caller: 'gno.land/r/x', deadline: 1 })).toHaveLength(3);
+    expect(checkMessage(m, { ...want, chainId: 'test5', caller: 'gno.land/r/x', deadline: 1 })).toHaveLength(
+      3,
+    );
   });
 });
 

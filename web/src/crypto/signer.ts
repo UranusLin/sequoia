@@ -32,7 +32,9 @@ function w(): Worker {
   return worker;
 }
 
-function call(req: Omit<WorkerRequest, 'seq'>, op: Timing['op']) {
+type Req = { op: 'keygen' } | { op: 'sign'; sk: Uint8Array; msg: Uint8Array; ctx?: string };
+
+function call(req: Req, op: Timing['op']) {
   const s = ++seq;
   return new Promise<WorkerResponse & { ok: true }>((resolve, reject) => {
     pending.set(s, {

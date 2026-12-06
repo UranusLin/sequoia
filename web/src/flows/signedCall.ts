@@ -19,7 +19,7 @@ export type SignedCallResult = {
   message: PqidMessage;
   messageBytes: Uint8Array;
   sig: Uint8Array;
-  relay: RelayResult & { returned?: number };
+  relay: RelayResult;
 };
 
 export type CallSpec = {
@@ -67,7 +67,11 @@ export async function signedCall(
   onStep('sign', message);
   const sig = await signer.sign(messageBytes);
   onStep('relay', message);
-  const relay = await client.relay(spec.realm, spec.func, [...spec.args, toB64(sig), ...(spec.argsAfter ?? [])]);
+  const relay = await client.relay(spec.realm, spec.func, [
+    ...spec.args,
+    toB64(sig),
+    ...(spec.argsAfter ?? []),
+  ]);
   onStep('done', message);
   return { message, messageBytes, sig, relay };
 }
@@ -107,7 +111,13 @@ export function postSpec(realms: Realms, id: string, text: string, deadline: num
   };
 }
 
-export function withdrawSpec(realms: Realms, id: string, to: string, amount: number, deadline: number): CallSpec {
+export function withdrawSpec(
+  realms: Realms,
+  id: string,
+  to: string,
+  amount: number,
+  deadline: number,
+): CallSpec {
   return {
     realm: realms.pqvault,
     func: 'Withdraw',
@@ -121,7 +131,13 @@ export function withdrawSpec(realms: Realms, id: string, to: string, amount: num
   };
 }
 
-export function attestSpec(realms: Realms, id: string, hash: string, note: string, deadline: number): CallSpec {
+export function attestSpec(
+  realms: Realms,
+  id: string,
+  hash: string,
+  note: string,
+  deadline: number,
+): CallSpec {
   return {
     realm: realms.pqnotary,
     func: 'Attest',

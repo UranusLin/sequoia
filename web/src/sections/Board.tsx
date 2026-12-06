@@ -1,0 +1,188 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { client, isPreview } from '../chain';
+import { config } from '../chain/config';
+import type { MockChain } from '../chain/mock';
+import { deadlineFromNow, postSpec } from '../flows/signedCall';
+import { useIdentity } from '../state/identity';
+import { useSignedCall } from '../state/useCall';
+import { KeyPanel } from '../components/KeyPanel';
+import { FlowLog } from '../components/FlowLog';
+import { Code, Fig, Note, Plate } from '../components/ui';
+import { parseBoard, type BoardRow } from '../lib/render';
+import { utf8 } from '../lib/bytes';
+import { traceVerify } from '../crypto/slhTrace';
+import { CrossSection } from '../components/CrossSection';
+import { TraceLegend } from '../components/TraceLegend';
+import { PQID_CONTEXT } from '../lib/message';
+
+const gno = `func Post(cur realm, id string, text string, deadline int64, sig []byte) {
+	payload := postPayload(text)                         // "post|" + text
+	if next := NextPostAt(id); runtime.ChainHeight() < next {
+		panic("pqboard: cooldown; ...")                  // before any signature work
+	}
+	_, key := pqid.Authorize(cross(cur), id, deadline, payload, sig)
+	posts.Set(seqKey(posts.Size()), &post{id: id, key: key, ...})
+}`;
+
+export function Board() {
+  const { ident, registered, signer, lastSignMs } = useIdentity();
+  const post = useSignedCall();
+  const [text, setText] = useState('First post from a key with no account.');
+  const [rows, setRows] = useState<BoardRow[]>([]);
+  const [loadErr, setLoadErr] = useState('');
+  const bytes = utf8(text).length;
+
+  const load = useCallback(async () => {
+    try {
+      setRows(parseBoard(await client.render(config.realms.pqboard, '')));
+      setLoadErr('');
+    } catch (e) {
+      setLoadErr((e as Error).message);
+    }
+  }, []);
+  useEffect(() => {
+    void Promise.resolve().then(load);
+  }, [load]);
+
+  async function send() {
+    if (!ident || !signer) return;
+    const r = await post.run(postSpec(config.realms, ident.id, text, await deadlineFromNow(client)), signer);
+    if (r) load();
+  }
+
+  const res = post.state.result;
+  const trace = useMemo(
+    () => (res && ident ? traceVerify(ident.pk, res.messageBytes, res.sig, utf8(PQID_CONTEXT)) : null),
+    [res, ident],
+  );
+  const busy = !['idle', 'done', 'error'].includes(post.state.step);
+  const cooldown = post.state.step === 'error' && post.state.error?.includes('cooldown');
+
+  return (
+    <Plate
+      id="board"
+      numeral="III"
+      name="Board"
+      title="Try it without a wallet"
+      margin={
+        <>
+          <Note label="Measured">
+            <code>pqid.Register</code> 48.9 M gas, <code>pqboard.Post</code> 54.2 M and 54.5 M, submitted by a
+            relayer on gnodev. Source: docs/e2e-gnodev.md, steps 3 and 11.
+          </Note>
+          <Note label="Signing time">
+            {lastSignMs != null ? (
+              <>
+                Your last signature took <strong className="mono">{(lastSignMs / 1000).toFixed(2)} s</strong>{' '}
+                in this browser's worker.
+              </>
+            ) : (
+              <>
+                SLH-DSA-SHA2-128s signing is slow: about 2.3 s per signature in headless Chromium on an Apple
+                Silicon laptop, 1 s in Node. It runs in a worker, so the page stays usable.
+              </>
+            )}
+          </Note>
+          <Note label="Limits">
+            One post per identity every 10 blocks, at most 280 bytes, plain text. Many identities can still
+            post in parallel; a public relayer adds its own rate limits.
+          </Note>
+        </>
+      }
+    >
+      <p>
+        Generate an SLH-DSA key in this page, register it as a standalone identity, and post. You never hold
+        an account or pay gas: the relayer submits each signed call. The key stays in this tab.
+      </p>
+      <ol className="steps-inline">
+        <li>Generate a key</li>
+        <li>Register it</li>
+        <li>Sign a post</li>
+      </ol>
+      <KeyPanel />
+
+      <div className={`compose ${!registered ? 'is-disabled' : ''}`}>
+        <label className="field">
+          <span>
+            Post text <span className="mono small">{bytes}/280 bytes</span>
+          </span>
+          <textarea
+            value={text}
+            maxLength={280}
+            rows={2}
+            onChange={(e) => setText(e.target.value.replace(/[\r\n]/g, ' '))}
+            disabled={!registered}
+          />
+        </label>
+        <div className="actions">
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!registered || busy || bytes === 0 || bytes > 280}
+            onClick={send}
+          >
+            {busy ? 'Working…' : 'Sign and post'}
+          </button>
+          {!registered && <span className="small muted">Register a key first.</span>}
+          {cooldown && isPreview && (
+            <button
+              type="button"
+              className="btn btn-quiet"
+              onClick={() => {
+                (client as MockChain).previewAdvance(10);
+                post.reset();
+              }}
+            >
+              Advance 10 blocks (preview only)
+            </button>
+          )}
+        </div>
+      </div>
+      <FlowLog state={post.state} title="Post · pqboard.Post" />
+
+      {trace && trace.ok && (
+        <figure className="own-trace">
+          <CrossSection
+            trace={trace}
+            className="small-section"
+            title="Cross-section of your own signature's verification"
+          />
+          <div>
+            <Fig n="3">
+              Your signature, verified again in this page from its bytes:{' '}
+              {trace.valid
+                ? 'every ring computed and the bark matched your public key.'
+                : 'it did not verify.'}
+            </Fig>
+            <TraceLegend trace={trace} compact />
+          </div>
+        </figure>
+      )}
+
+      <div className="board">
+        <div className="board-head">
+          <p className="label">pqboard · {isPreview ? 'offline preview' : config.realms.pqboard}</p>
+          <button type="button" className="link" onClick={load}>
+            reload
+          </button>
+        </div>
+        {loadErr && <p className="flow-error">{loadErr}</p>}
+        {rows.length === 0 ? (
+          <p className="muted small">No posts yet{isPreview ? ' in this preview session' : ''}.</p>
+        ) : (
+          <ul className="posts">
+            {rows.map((r, i) => (
+              <li key={`${r.height}-${i}`}>
+                <p className="post-text">{r.text}</p>
+                <p className="mono small muted">
+                  height {r.height} · {r.id.slice(0, 14)}… · key {r.key}
+                </p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <Code label="r/pqboard · the realm side">{gno}</Code>
+    </Plate>
+  );
+}

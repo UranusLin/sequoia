@@ -78,7 +78,10 @@ export class RpcChain implements ChainClient {
       const hex = hash.replace(/^0x/, '');
       const bytes = new Uint8Array(hex.match(/../g)?.map((h) => parseInt(h, 16)) ?? []);
       const j = await this.rpc<{
-        result?: { height: string; tx_result?: { ResponseBase?: { Error?: unknown; Log?: string }; GasUsed?: string } };
+        result?: {
+          height: string;
+          tx_result?: { ResponseBase?: { Error?: unknown; Log?: string }; GasUsed?: string };
+        };
       }>('tx', { hash: toB64(bytes) });
       if (!j.result) return { state: 'pending' };
       const tr = j.result.tx_result;

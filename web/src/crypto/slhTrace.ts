@@ -252,7 +252,7 @@ function wotsPkFromSig(h: Hasher, sig: Uint8Array, msg: Uint8Array, adrs: Adrs) 
   let steps = 0;
   for (let i = 0; i < P.wotsLen; i++) {
     adrs.setChain(i);
-    let x = sig.slice(i * N, (i + 1) * N);
+    let x: Uint8Array = sig.slice(i * N, (i + 1) * N);
     const start = digits[i];
     const s = P.w - 1 - digits[i];
     for (let j = start; j < start + s; j++) {
@@ -275,7 +275,8 @@ function wotsPkFromSig(h: Hasher, sig: Uint8Array, msg: Uint8Array, adrs: Adrs) 
 export function traceVerify(pk: Uint8Array, msg: Uint8Array, sig: Uint8Array, ctx: Uint8Array): Trace {
   if (ctx.length > 255) return { ok: false, error: 'context longer than 255 bytes' };
   if (pk.length !== P.pkLen) return { ok: false, error: `public key is ${pk.length} bytes, want ${P.pkLen}` };
-  if (sig.length !== P.sigLen) return { ok: false, error: `signature is ${sig.length} bytes, want ${P.sigLen}` };
+  if (sig.length !== P.sigLen)
+    return { ok: false, error: `signature is ${sig.length} bytes, want ${P.sigLen}` };
   const pkSeed = pk.subarray(0, N);
   const pkRoot = pk.subarray(N);
   const hs = new Hasher(pkSeed);
@@ -290,7 +291,8 @@ export function traceVerify(pk: Uint8Array, msg: Uint8Array, sig: Uint8Array, ct
   const md = dg.slice(0, P.mdLen);
   let idxTree = toBig(dg.subarray(P.mdLen, P.mdLen + P.treeLen)) & ((1n << BigInt(P.treeBits)) - 1n);
   let idxLeaf =
-    Number(toBig(dg.subarray(P.mdLen + P.treeLen, P.mdLen + P.treeLen + P.leafLen))) & ((1 << P.leafBits) - 1);
+    Number(toBig(dg.subarray(P.mdLen + P.treeLen, P.mdLen + P.treeLen + P.leafLen))) &
+    ((1 << P.leafBits) - 1);
   const digest: DigestStage = {
     kind: 'digest',
     range: [0, N],
@@ -332,7 +334,7 @@ export function traceVerify(pk: Uint8Array, msg: Uint8Array, sig: Uint8Array, ct
 
   // Hypertree (Algorithm 13): the rings.
   const rings: RingStage[] = [];
-  let node = pkFors;
+  let node: Uint8Array = pkFors;
   for (let j = 0; j < P.d; j++) {
     if (j > 0) {
       idxLeaf = Number(idxTree & ((1n << BigInt(P.hp)) - 1n));

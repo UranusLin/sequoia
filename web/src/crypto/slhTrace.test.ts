@@ -54,7 +54,10 @@ describe('traceVerify', () => {
 
   it('locates a flipped bit at the stage that holds it (the repo flip matrix)', () => {
     const ref = traceVerify(pk, msg, sig, ctx);
-    const cases: [number, string][] = [[0, 'digest'], [15, 'digest']];
+    const cases: [number, string][] = [
+      [0, 'digest'],
+      [15, 'digest'],
+    ];
     for (let i = 0; i < P.k; i++) {
       const off = P.n + i * 13 * P.n;
       cases.push([off, 'core'], [off + P.n + 5, 'core']); // secret value, auth path

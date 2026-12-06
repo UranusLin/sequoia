@@ -65,7 +65,8 @@ export type Expect = {
 export function checkMessage(m: PqidMessage, want: Expect): string[] {
   const bad: string[] = [];
   const cmp = (what: string, got: string, exp: string) => {
-    if (got !== exp) bad.push(`${what}: realm returned ${JSON.stringify(got)}, expected ${JSON.stringify(exp)}`);
+    if (got !== exp)
+      bad.push(`${what}: realm returned ${JSON.stringify(got)}, expected ${JSON.stringify(exp)}`);
   };
   cmp('chain ID', m.chainId, want.chainId);
   cmp('pqid path', m.pqidPath, want.pqidPath);
@@ -74,7 +75,9 @@ export function checkMessage(m: PqidMessage, want: Expect): string[] {
   cmp('identity', m.id, want.id);
   cmp('deadline', m.deadline.toString(), String(want.deadline));
   if (!equalBytes(m.payload, want.payload)) {
-    bad.push(`payload: realm returned ${JSON.stringify(fromUtf8(m.payload))}, expected ${JSON.stringify(fromUtf8(want.payload))}`);
+    bad.push(
+      `payload: realm returned ${JSON.stringify(fromUtf8(m.payload))}, expected ${JSON.stringify(fromUtf8(want.payload))}`,
+    );
   }
   return bad;
 }

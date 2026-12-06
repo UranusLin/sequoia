@@ -120,10 +120,12 @@ const q = (s: string) => `(${JSON.stringify(s)} string)`;
 
 function checkText(what: string, text: string, max: number, allowEmpty = false) {
   const n = utf8(text).length;
-  if ((!allowEmpty && n === 0) || n > max) throw new ChainError(`${what} must be 1 to ${max} bytes of valid UTF-8`);
+  if ((!allowEmpty && n === 0) || n > max)
+    throw new ChainError(`${what} must be 1 to ${max} bytes of valid UTF-8`);
   for (const ch of text) {
     const c = ch.codePointAt(0)!;
-    if (c < 0x20 || c === 0x7f) throw new ChainError(`${what} must not contain control characters or line breaks`);
+    if (c < 0x20 || c === 0x7f)
+      throw new ChainError(`${what} must not contain control characters or line breaks`);
   }
 }
 
@@ -227,24 +229,42 @@ export class MockChain implements ChainClient {
       }
       case `${r.pqvault}.DigestWithdraw`:
         return q(
-          this.digestAuthorize(r.pqvault, str(args[0]), int(args[3]), withdrawPayload(str(args[1]), int(args[2]))),
+          this.digestAuthorize(
+            r.pqvault,
+            str(args[0]),
+            int(args[3]),
+            withdrawPayload(str(args[1]), int(args[2])),
+          ),
         );
       case `${r.pqvault}.BalanceOf`:
         return `(${this.balances.get(str(args[0])) ?? 0} int64)`;
       case `${r.pqnotary}.DigestAttest`:
-        return q(this.digestAuthorize(r.pqnotary, str(args[0]), int(args[3]), attestPayload(str(args[1]), str(args[2]))));
+        return q(
+          this.digestAuthorize(
+            r.pqnotary,
+            str(args[0]),
+            int(args[3]),
+            attestPayload(str(args[1]), str(args[2])),
+          ),
+        );
       case `${r.pqcouncil}.DigestApprove`: {
         const [c, p] = [int(args[0]), int(args[1])];
         const pr = this.mustProposal(c, p);
-        return q(this.digestAuthorize(r.pqcouncil, str(args[2]), int(args[3]), `approve|${c}|${p}|${pr.text}`));
+        return q(
+          this.digestAuthorize(r.pqcouncil, str(args[2]), int(args[3]), `approve|${c}|${p}|${pr.text}`),
+        );
       }
       case `${r.pqconfig}.DigestSetMessage`:
-        return q(this.digestAuthorize(r.pqconfig, this.admin, int(args[1]), `admin|${setAction(str(args[0]))}`));
+        return q(
+          this.digestAuthorize(r.pqconfig, this.admin, int(args[1]), `admin|${setAction(str(args[0]))}`),
+        );
       case `${r.pqconfig}.DigestOfferAdmin`:
         return q(this.digestAuthorize(r.pqconfig, this.admin, int(args[1]), `admin-offer|${str(args[0])}`));
       case `${r.pqconfig}.DigestAcceptAdmin`:
         if (!this.pendingAdmin) throw new ChainError('pqconfig: no pending offer');
-        return q(this.digestAuthorize(r.pqconfig, this.pendingAdmin, int(args[0]), `admin-accept|${this.admin}`));
+        return q(
+          this.digestAuthorize(r.pqconfig, this.pendingAdmin, int(args[0]), `admin-accept|${this.admin}`),
+        );
       case `${r.pqconfig}.Message`:
         return q(this.message);
     }
@@ -264,7 +284,16 @@ export class MockChain implements ChainClient {
           this.checkDeadline(deadline);
           const id = standaloneId(param, pk);
           if (this.ids.has(id)) throw new ChainError(`pqid: ${id} already exists`);
-          const m = encodeMessage(this.chainId, r.pqid, 'register', '', id, 0n, BigInt(deadline), keyPayload(param, pk));
+          const m = encodeMessage(
+            this.chainId,
+            r.pqid,
+            'register',
+            '',
+            id,
+            0n,
+            BigInt(deadline),
+            keyPayload(param, pk),
+          );
           this.verify(pk, m, sig, 'pqid: invalid proof of possession');
           this.ids.set(id, { param, pk, status: 'active', registryNonce: 0n, realmNonces: new Map() });
           break;
@@ -273,7 +302,8 @@ export class MockChain implements ChainClient {
           const [id, text, dl, sig] = args;
           const payload = postPayload(text);
           const next = (this.lastPost.get(id) ?? -Infinity) + COOLDOWN;
-          if (this.h < next) throw new ChainError(`pqboard: cooldown; ${id} may post again at height ${next}`);
+          if (this.h < next)
+            throw new ChainError(`pqboard: cooldown; ${id} may post again at height ${next}`);
           const key = this.authorize(r.pqboard, id, int(dl), payload, sig);
           this.posts.push({ id, key, height: this.h, text });
           this.lastPost.set(id, this.h);
@@ -301,7 +331,8 @@ export class MockChain implements ChainClient {
           if (new Set(members).size !== members.length) throw new ChainError('pqcouncil: duplicate member');
           if (members.length > 20) throw new ChainError('pqcouncil: at most 20 members');
           for (const m of members) this.mustActive(m);
-          if (threshold < 1 || threshold > members.length) throw new ChainError('pqcouncil: threshold out of range');
+          if (threshold < 1 || threshold > members.length)
+            throw new ChainError('pqcouncil: threshold out of range');
           this.councils.push({ members, threshold });
           return this.commit(func, args, { returned: this.councils.length - 1 });
         }
@@ -317,7 +348,8 @@ export class MockChain implements ChainClient {
           const [c, p] = [int(cs), int(ps)];
           const pr = this.mustProposal(c, p);
           const cl = this.councils[c];
-          if (!cl.members.includes(id)) throw new ChainError(`pqcouncil: "${id}" is not a member of council ${c}`);
+          if (!cl.members.includes(id))
+            throw new ChainError(`pqcouncil: "${id}" is not a member of council ${c}`);
           if (pr.passedAt) throw new ChainError('pqcouncil: proposal already passed');
           if (pr.approvals.has(id)) throw new ChainError(`pqcouncil: ${id} already approved`);
           const key = this.authorize(r.pqcouncil, id, int(dl), `approve|${c}|${p}|${pr.text}`, sig);
@@ -376,7 +408,7 @@ export class MockChain implements ChainClient {
 
   // ---- internals ----
 
-  private commit(func: string, args: string[], extra: { returned?: number } = {}): RelayResult & { returned?: number } {
+  private commit(func: string, args: string[], extra: { returned?: number } = {}): RelayResult {
     const height = this.h++;
     const hash = toHex(sha256(utf8(`${this.chainId}|${height}|${func}|${args.join('|')}`))).toUpperCase();
     const gas = RECORDED_GAS[func] ?? null;
@@ -391,8 +423,17 @@ export class MockChain implements ChainClient {
     };
   }
 
-  private msg(action: string, caller: string, id: string, nonce: bigint, deadline: number, payload: Uint8Array) {
-    return toB64(encodeMessage(this.chainId, this.realms.pqid, action, caller, id, nonce, BigInt(deadline), payload));
+  private msg(
+    action: string,
+    caller: string,
+    id: string,
+    nonce: bigint,
+    deadline: number,
+    payload: Uint8Array,
+  ) {
+    return toB64(
+      encodeMessage(this.chainId, this.realms.pqid, action, caller, id, nonce, BigInt(deadline), payload),
+    );
   }
 
   private digestAuthorize(caller: string, id: string, deadline: number, payload: string): string {
@@ -406,7 +447,16 @@ export class MockChain implements ChainClient {
     const rec = this.mustActive(id);
     this.checkDeadline(deadline);
     const nonce = rec.realmNonces.get(caller) ?? 0n;
-    const m = encodeMessage(this.chainId, this.realms.pqid, 'authorize', caller, id, nonce, BigInt(deadline), utf8(payload));
+    const m = encodeMessage(
+      this.chainId,
+      this.realms.pqid,
+      'authorize',
+      caller,
+      id,
+      nonce,
+      BigInt(deadline),
+      utf8(payload),
+    );
     this.verify(rec.pk, m, sigB64, `pqid: invalid signature for ${caller}`);
     rec.realmNonces.set(caller, nonce + 1n);
     return keyId(rec.pk);
@@ -419,7 +469,8 @@ export class MockChain implements ChainClient {
     } catch {
       throw new ChainError('signature is not valid base64');
     }
-    if (sig.length !== 7856) throw new ChainError('pqid: signature length does not match parameter set ' + PARAM_128S);
+    if (sig.length !== 7856)
+      throw new ChainError('pqid: signature length does not match parameter set ' + PARAM_128S);
     if (!slh_dsa_sha2_128s.verify(sig, m, pk, { context: utf8(PQID_CONTEXT) })) throw new ChainError(err);
   }
 
@@ -429,7 +480,8 @@ export class MockChain implements ChainClient {
   }
 
   private checkDeadline(deadline: number) {
-    if (deadline < this.h) throw new ChainError(`pqid: signature expired (deadline ${deadline}, height ${this.h})`);
+    if (deadline < this.h)
+      throw new ChainError(`pqid: signature expired (deadline ${deadline}, height ${this.h})`);
   }
 
   private mustActive(id: string): Identity {
@@ -456,12 +508,14 @@ function withdrawPayload(to: string, amount: number) {
   return `withdraw|${to}|${amount}ugnot`;
 }
 function attestPayload(hash: string, note: string) {
-  if (!/^[0-9a-f]{64}$/.test(hash)) throw new ChainError('pqnotary: document hash must be 64 lower-case hex digits (SHA-256)');
+  if (!/^[0-9a-f]{64}$/.test(hash))
+    throw new ChainError('pqnotary: document hash must be 64 lower-case hex digits (SHA-256)');
   checkText('pqnotary: note', note, 140, true);
   return `attest|${hash}|${note}`;
 }
 function setAction(msg: string) {
-  if (utf8(msg).length > 140 || /[\r\n]/.test(msg)) throw new ChainError('pqconfig: message must be one line of at most 140 bytes');
+  if (utf8(msg).length > 140 || /[\r\n]/.test(msg))
+    throw new ChainError('pqconfig: message must be one line of at most 140 bytes');
   return `set-message|${msg}`;
 }
 function escapeCell(s: string) {

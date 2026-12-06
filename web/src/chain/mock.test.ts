@@ -8,7 +8,14 @@ import { defaultRealms as R } from './config';
 import { MockChain, parseCall } from './mock';
 import { evalInt, evalString } from './types';
 import {
-  approveSpec, attestSpec, deadlineFromNow, postSpec, registerSpec, setMessageSpec, signedCall, withdrawSpec,
+  approveSpec,
+  attestSpec,
+  deadlineFromNow,
+  postSpec,
+  registerSpec,
+  setMessageSpec,
+  signedCall,
+  withdrawSpec,
   type Signer,
 } from '../flows/signedCall';
 
@@ -26,13 +33,26 @@ describe('MockChain encoder matches the repo fixtures byte for byte', () => {
     const chain = new MockChain('dev', R, 1);
     const d = await chain.eval(R.pqid, `DigestRegister("${k4.param}", "${k4.pk}", ${reg.deadline})`);
     expect(evalString(d)).toBe(fx('pqboard/k4_register').msg);
-    await chain.relay(R.pqid, 'Register', [k4.param, k4.pk, String(reg.deadline), fx('pqboard/k4_register').sig]);
+    await chain.relay(R.pqid, 'Register', [
+      k4.param,
+      k4.pk,
+      String(reg.deadline),
+      fx('pqboard/k4_register').sig,
+    ]);
 
     const post = parseMessage(fromB64(fx('pqboard/k4_p0').msg));
     const text = fromUtf8(post.payload).slice('post|'.length);
-    const p = await chain.eval(R.pqboard, `DigestPost(${JSON.stringify(k4.id)}, ${JSON.stringify(text)}, ${post.deadline})`);
+    const p = await chain.eval(
+      R.pqboard,
+      `DigestPost(${JSON.stringify(k4.id)}, ${JSON.stringify(text)}, ${post.deadline})`,
+    );
     expect(evalString(p)).toBe(fx('pqboard/k4_p0').msg);
-    const res = await chain.relay(R.pqboard, 'Post', [k4.id, text, String(post.deadline), fx('pqboard/k4_p0').sig]);
+    const res = await chain.relay(R.pqboard, 'Post', [
+      k4.id,
+      text,
+      String(post.deadline),
+      fx('pqboard/k4_p0').sig,
+    ]);
     expect(res.preview).toBe(true);
     expect(res.gasUsed).toBe(54_203_429);
     expect(await chain.render(R.pqboard, '')).toContain(text);
@@ -49,7 +69,9 @@ describe('flows against MockChain', () => {
     const s = signer();
     const id = standaloneId(PARAM_128S, s.pk);
     const steps: string[] = [];
-    const reg = await signedCall(chain, R, registerSpec(R, s.pk, await deadlineFromNow(chain)), s, (x) => steps.push(x));
+    const reg = await signedCall(chain, R, registerSpec(R, s.pk, await deadlineFromNow(chain)), s, (x) =>
+      steps.push(x),
+    );
     expect(steps).toEqual(['digest', 'check', 'sign', 'relay', 'done']);
     expect(reg.message.id).toBe(id);
     expect(evalString(await chain.eval(R.pqid, `Status("${id}")`))).toBe('active');
@@ -59,9 +81,9 @@ describe('flows against MockChain', () => {
     expect(await chain.txStatus(r.relay.hash)).toMatchObject({ state: 'committed' });
 
     // cooldown
-    await expect(signedCall(chain, R, postSpec(R, id, 'second', await deadlineFromNow(chain)), s)).rejects.toThrow(
-      /cooldown/,
-    );
+    await expect(
+      signedCall(chain, R, postSpec(R, id, 'second', await deadlineFromNow(chain)), s),
+    ).rejects.toThrow(/cooldown/);
 
     // A node that returns the digest for different text is refused before signing.
     const lying = Object.create(chain) as MockChain;
@@ -69,9 +91,9 @@ describe('flows against MockChain', () => {
     chain.previewAdvance(10);
     let signed = false;
     const spy: Signer = { pk: s.pk, sign: async (m) => ((signed = true), s.sign(m)) };
-    await expect(signedCall(lying, R, postSpec(R, id, 'third', await deadlineFromNow(chain)), spy)).rejects.toThrow(
-      /refused to sign: payload/,
-    );
+    await expect(
+      signedCall(lying, R, postSpec(R, id, 'third', await deadlineFromNow(chain)), spy),
+    ).rejects.toThrow(/refused to sign: payload/);
     expect(signed).toBe(false);
   });
 
@@ -82,9 +104,9 @@ describe('flows against MockChain', () => {
     const id = standaloneId(PARAM_128S, a.pk);
     await signedCall(chain, R, registerSpec(R, a.pk, await deadlineFromNow(chain)), a);
     const wrong: Signer = { pk: a.pk, sign: b.sign };
-    await expect(signedCall(chain, R, postSpec(R, id, 'hi', await deadlineFromNow(chain)), wrong)).rejects.toThrow(
-      /invalid signature for gno.land\/r\/slhgno\/pqboard/,
-    );
+    await expect(
+      signedCall(chain, R, postSpec(R, id, 'hi', await deadlineFromNow(chain)), wrong),
+    ).rejects.toThrow(/invalid signature for gno.land\/r\/slhgno\/pqboard/);
     await expect(chain.eval(R.pqboard, `DigestPost("${id}", "hi", 5)`)).rejects.toThrow(/expired/);
   });
 
@@ -106,14 +128,29 @@ describe('flows against MockChain', () => {
     ).rejects.toThrow(/invalid signature/);
 
     const hash = 'ab'.repeat(32);
-    await signedCall(chain, R, attestSpec(R, idA, hash, 'v1.0 release notes', await deadlineFromNow(chain)), a);
+    await signedCall(
+      chain,
+      R,
+      attestSpec(R, idA, hash, 'v1.0 release notes', await deadlineFromNow(chain)),
+      a,
+    );
     expect(chain.attestationsOf(hash)).toHaveLength(1);
 
     const c = await chain.relay(R.pqcouncil, 'NewCouncil', [`${idA},${idB}`, '2']);
     const p = await chain.relay(R.pqcouncil, 'Propose', [String(c.returned), 'Adopt the resolution']);
-    await signedCall(chain, R, approveSpec(R, c.returned!, p.returned!, 'Adopt the resolution', idA, await deadlineFromNow(chain)), a);
+    await signedCall(
+      chain,
+      R,
+      approveSpec(R, c.returned!, p.returned!, 'Adopt the resolution', idA, await deadlineFromNow(chain)),
+      a,
+    );
     expect(chain.proposal(c.returned!, p.returned!).passedAt).toBe(0);
-    await signedCall(chain, R, approveSpec(R, c.returned!, p.returned!, 'Adopt the resolution', idB, await deadlineFromNow(chain)), b);
+    await signedCall(
+      chain,
+      R,
+      approveSpec(R, c.returned!, p.returned!, 'Adopt the resolution', idB, await deadlineFromNow(chain)),
+      b,
+    );
     expect(chain.proposal(c.returned!, p.returned!).passedAt).toBeGreaterThan(0);
 
     chain.previewSetAdmin(idA);
@@ -125,7 +162,10 @@ describe('flows against MockChain', () => {
   });
 
   it('parses call expressions with escaped strings', () => {
-    expect(parseCall('DigestPost("a\\"b|c", "x", 12)')).toEqual({ fn: 'DigestPost', args: ['a"b|c', 'x', 12] });
+    expect(parseCall('DigestPost("a\\"b|c", "x", 12)')).toEqual({
+      fn: 'DigestPost',
+      args: ['a"b|c', 'x', 12],
+    });
     expect(toB64(new Uint8Array([1, 2]))).toBe('AQI=');
   });
 });

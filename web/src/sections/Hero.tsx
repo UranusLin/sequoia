@@ -1,0 +1,79 @@
+import { useMemo } from 'react';
+import fixtures from '../fixtures/realm-fixtures.json';
+import { fromB64, utf8 } from '../lib/bytes';
+import { traceVerify } from '../crypto/slhTrace';
+import { CrossSection } from '../components/CrossSection';
+import { TraceLegend } from '../components/TraceLegend';
+
+const fx = fixtures.sigs['pqboard/k4_p0'];
+const key = fixtures.keys.k4;
+
+export function Hero() {
+  const trace = useMemo(
+    () => traceVerify(fromB64(key.pk), fromB64(fx.msg), fromB64(fx.sig), utf8('pqid/v2')),
+    [],
+  );
+  return (
+    <section className="hero" id="top" aria-labelledby="hero-title">
+      <div className="hero-head">
+        <p className="label">Plate I · Sequoia · a survey of one verification</p>
+        <h1 id="hero-title">
+          Any Gno.land realm can require a <em>post-quantum</em> signature before it acts.
+        </h1>
+      </div>
+      <div className="hero-body">
+        <p className="lede">
+          Sequoia verifies SLH-DSA (FIPS 205) signatures on chain, in pure Gno. A registry realm holds
+          post-quantum identities; other realms make one call, <code>pqid.Authorize</code>, and it panics
+          unless the identity's key signed exactly this request for exactly that realm. The key needs no
+          account: anyone can relay its signed actions.
+        </p>
+        <dl className="facts">
+          <div>
+            <dt>signature</dt>
+            <dd>
+              7,856 <span>bytes</span>
+            </dd>
+            <p className="src">SLH-DSA-SHA2-128s, FIPS 205 Table 2</p>
+          </div>
+          <div>
+            <dt>public key</dt>
+            <dd>
+              32 <span>bytes</span>
+            </dd>
+            <p className="src">PK.seed and PK.root</p>
+          </div>
+          <div>
+            <dt>one signed post</dt>
+            <dd>
+              54.2 <span>M gas</span>
+            </dd>
+            <p className="src">
+              measured on a local chain: gnodev, Gno v1.8.1, one run (docs/e2e-gnodev.md). The verification
+              alone is about 38.9 M in <code>gno test</code>.
+            </p>
+          </div>
+        </dl>
+      </div>
+      <figure className="hero-figure">
+        <CrossSection
+          trace={trace}
+          title="Cross-section of an SLH-DSA verification: a core of 14 FORS trees, seven rings for the seven hypertree layers, and a bark that matches the public key root."
+        />
+        <figcaption>
+          <span className="label">Fig. 1 · Specimen {key.id.slice(0, 9)}…</span> A board post from the
+          repository's signed fixtures, verified in this page as you loaded it. Core: 14 FORS trees (each
+          ray's length is the leaf the digest picked). Rings I–VII: the 7 hypertree layers, widths in
+          proportion to the hashes each took. Bark: the public key root, which the last ring must equal.
+        </figcaption>
+      </figure>
+      <details className="hero-legend">
+        <summary>
+          Read the section ring by ring ({trace.ok ? trace.totalHashes.toLocaleString('en-US') : 0} SHA-256
+          calls)
+        </summary>
+        <TraceLegend trace={trace} />
+      </details>
+    </section>
+  );
+}
