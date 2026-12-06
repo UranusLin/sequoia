@@ -88,6 +88,8 @@ func DigestAuthorize(callerRealm string, addr address, payload string) string
 
 `paramSet` is `SLH-DSA-SHA2-128s` (7,856-byte signatures) or `SLH-DSA-SHA2-128f` (17,088 bytes).
 `Authorize` accepts only realm callers (`IsCode()` and not ephemeral), and payloads up to 1,024 bytes.
+`Bind` accepts only a direct user call (`cur.Previous().IsUserCall()`) signed by the account's master key:
+it refuses transactions signed by a session key (`runtime.GetSessionInfo`).
 
 `r/pqvault`:
 
@@ -99,7 +101,8 @@ func BalanceOf(owner address) int64
 ```
 
 Both realms have `Render` pages: totals, recent activity, a per-address page (`:g1...`), the message format,
-and the measured gas.
+and the measured gas. Links are absolute gnoweb paths (`/r/slhgno/pqid:g1...`), and a path that is not an
+address is not echoed into the page.
 
 `p/slhdsa`:
 
@@ -149,7 +152,10 @@ cd tools/pqsign && go build -o pqsign .
 Network flags: `-remote` (default `127.0.0.1:26657`), `-chainid` (default `dev`), `-pqid`, `-vault`, `-home`
 (gnokey home), `-gas-wanted` (default 300,000,000), `-gas-fee`, `-simulate`, `-insecure-password-stdin`.
 Before signing, pqsign prints the decoded message and refuses if its action, address, chain ID, registry
-path or (for withdraw) caller realm differ from what the command asked for.
+path, (for withdraw) caller realm, or payload differ from what the command asked for: the payload must
+carry the key being bound or rotated to, or the requested recipient and amount. So a wrong or hostile RPC
+endpoint cannot obtain a signature for another key or recipient. `pqsign sign` signs any pqid message and
+only displays it.
 
 ### Deploying
 
@@ -236,6 +242,8 @@ What the tests do not cover:
   The on-chain revert is shown only by the gnodev run.
 - Malformed base64 in a transaction argument cannot be tested in `gno test`, because the keeper decodes it
   outside the VM.
+- The session-key refusal in `Bind` is not exercised: neither `gno test` nor the gnodev run creates a
+  session.
 
 ## Measured numbers
 
@@ -255,11 +263,11 @@ calls. Hashing WOTS+ chains and Merkle paths in one reusable buffer cut it from 
 
 | transaction | recorded run | all logged runs |
 |---|---|---|
-| `pqid.Bind` | 48,703,823 | 47.0 M - 49.2 M |
+| `pqid.Bind` | 48,703,823 | 47.0 M - 50.4 M |
 | `pqvault.Deposit` | 6,209,859 | 6.2 M |
-| `pqvault.Withdraw` (one `Authorize`) | 54,269,401 / 54,549,324 | 52.9 M - 55.4 M |
-| `pqid.Rotate` | 50,172,276 | 49.3 M - 50.8 M |
-| failed `Withdraw` (bad signature, in a block) | 49,167,861 / 49,596,858 | |
+| `pqvault.Withdraw` (one `Authorize`) | 54,269,401 / 54,549,324 | 52.3 M - 55.4 M |
+| `pqid.Rotate` | 50,172,276 | 48.5 M - 50.8 M |
+| failed `Withdraw` (bad signature, in a block) | 49,167,861 / 49,596,858 | 48.1 M - 50.9 M |
 | `addpkg` of a copy of `p/slhdsa` (228 KB) | 272,517,862, storage delta 22,617 bytes | one run |
 
 Gas varies between keys and signatures because WOTS+ chain lengths depend on the signed values. Gno
@@ -291,6 +299,8 @@ were not measured: after an `addpkg` of a new path, gnodev reloaded the node and
   the payload means is the calling realm's business. A realm that signs ambiguous payloads, or acts without
   checking the result, is not protected.
 - **The Render gas figures are static text** from the gnodev runs, not live measurements.
+- **Binding is first come, first served.** Anyone who holds the account key before the owner binds can bind
+  their own post-quantum key first, and the owner cannot undo that. Bind early.
 - **Untested on a public network.** Interrealm rules were checked against v1.8.1 (`gno test` and gnodev),
   not against a live testnet node.
 
@@ -332,7 +342,9 @@ tcId 1) are verbatim copies of entries in those files.
   payload.
 - The message has an explicit caller-realm field: empty, except for `authorize`.
 - `Authorize` returns the consumed nonce and the key ID (the vault shows the key ID in its history).
-- `Authorize` refuses calls from users and from ephemeral `/e/` realms.
+- `Authorize` refuses calls from users and from ephemeral `/e/` realms; `Bind` refuses session keys.
+- Keys and signatures are `[]byte` parameters rather than strings. On the wire they are still base64, but
+  the VM keeper decodes them, so malformed base64 never reaches the realm, and the decoding costs no VM gas.
 - The Digest helpers return the full message to sign (base64), not a hash. SLH-DSA hashes internally.
 - The vault holds ugnot only.
 

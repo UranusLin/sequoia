@@ -1,9 +1,10 @@
 # End-to-end run on a local gnodev chain
 
-This is a record of one run of `tools/e2e/gnodev-e2e.sh` on 2026-12-07 (Gno v1.8.1, macOS arm64). All
+This is a record of one run of `tools/e2e/gnodev-e2e.sh` on 2026-12-07 (Gno v1.8.1, macOS arm64), at commit
+`1209e40`. Later commits changed `Bind` (session-key refusal), the Render pages and pqsign's checks; the
+same script was re-run at those commits, see [Re-runs](#re-runs). All
 numbers below come from that run's log. Keys and signatures are random on every run, so gas moves by a few
-million between runs. The ranges at the end also include the earlier runs of the same script made while
-building it (four runs with every step logged, plus one more withdraw figure).
+million between runs. The ranges at the end include every logged run of the script, including the re-runs.
 
 The script does everything: it builds `tools/pqsign`, creates throwaway gnokey keys in `.scratch/e2e/`
 (git-ignored), starts gnodev on port 36657, runs the steps, and stops gnodev on exit. The user's default
@@ -216,12 +217,29 @@ gas and storage deposit are not measured.
 
 | transaction | this run | range over all logged runs |
 |---|---|---|
-| `pqid.Bind` | 48,703,823 | 47.0 M - 49.2 M |
+| `pqid.Bind` | 48,703,823 | 47.0 M - 50.4 M |
 | `pqvault.Deposit` | 6,209,859 | 6.2 M |
-| `pqvault.Withdraw` (one `pqid.Authorize`) | 54,269,401 and 54,549,324 | 52.9 M - 55.4 M |
-| `pqid.Rotate` | 50,172,276 | 49.3 M - 50.8 M |
-| failed `Withdraw`, bad signature, in a block | 49,167,861 and 49,596,858 | |
+| `pqvault.Withdraw` (one `pqid.Authorize`) | 54,269,401 and 54,549,324 | 52.3 M - 55.4 M |
+| `pqid.Rotate` | 50,172,276 | 48.5 M - 50.8 M |
+| failed `Withdraw`, bad signature, in a block | 49,167,861 and 49,596,858 | 48.1 M - 50.9 M |
 | `addpkg` of `p/slhdsa` (copy) | 272,517,862 | one run |
 
 About 39 M of each of these is the SLH-DSA verification itself (`gno test`, see README). Signatures are
 `[]byte` arguments, so the VM keeper base64-decodes them in Go, outside the metered VM.
+
+## Re-runs
+
+The same script, unchanged in its steps, passed every step again after the record above:
+
+| commit | bind | deposit | withdraw k1 | rotate | old key (fails in block) | withdraw k2 | recipient |
+|---|---|---|---|---|---|---|---|
+| `6cceb5b` | 48,833,504 | 6,225,157 | 53,257,165 | 49,795,547 | 48,079,626 | 54,789,813 | 1500000ugnot |
+| `e747b10` | 48,723,828 | 6,225,157 | 53,816,143 | 49,931,067 | 48,205,984 | 52,343,951 | 1500000ugnot |
+| `6cceb5b`, namespace renamed to `longername42` | 50,355,027 | 6,229,709 | 55,186,882 | 48,530,074 | 50,001,819 | 54,679,120 | 1500000ugnot |
+
+The renamed run used a scratch copy after `tools/rename-ns.sh longername42`. It shows the rename works on a
+chain, not just in `gno test`.
+
+At `6cceb5b` the Render pages were also loaded through gnoweb from a gnodev started for that purpose:
+`/r/slhgno/pqid`, `/r/slhgno/pqid:<address>`, `/r/slhgno/pqvault:<address>`, and the `/r/slhgno/pqid` link
+on the vault page. All of them served the expected page.
