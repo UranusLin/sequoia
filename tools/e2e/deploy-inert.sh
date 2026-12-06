@@ -28,6 +28,7 @@ APPROVER_PID=""
 cleanup() {
 	[ -n "$APPROVER_PID" ] && kill "$APPROVER_PID" 2>/dev/null || true
 	[ -n "$NODE" ] && kill "$NODE" 2>/dev/null || true
+	[ -n "${REVIEW:-}" ] && rm -rf "$REVIEW"
 	wait 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -86,7 +87,8 @@ B0=$(bal "$DEP")
 echo "deployer $DEP: $B0 ugnot; approver $APP"
 
 # The approver's own copy of the reviewed source: the committed tree, renamed, without tests.
-REVIEW=$S/review
+# Outside the repository: gnodev (the other e2e scripts) refuses stale module copies under .scratch.
+REVIEW=$(mktemp -d "${TMPDIR:-/tmp}/sequoia-review.XXXXXX")
 mkdir -p "$REVIEW/src"
 git -C "$ROOT" archive HEAD | tar -x -C "$REVIEW/src"
 (cd "$REVIEW/src" && git init -q && git add -A && git -c user.name=r -c user.email=r@localhost commit -qm r &&
