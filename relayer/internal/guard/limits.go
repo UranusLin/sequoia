@@ -288,7 +288,7 @@ func WriteFileAtomic(path string, data []byte) error {
 
 // BudgetStatus is the public view of the budget.
 type BudgetStatus struct {
-	Day            string                  `json:"day"`
+	Day            string                  `json:"day,omitempty"`
 	GasLimit       int64                   `json:"gasLimit"`
 	GasUsed        int64                   `json:"gasUsed"`
 	GasRemaining   int64                   `json:"gasRemaining"`

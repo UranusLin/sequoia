@@ -265,7 +265,7 @@ account
 post "$API" "$S/body.json"
 account
 
-step "9. per-IP rate limit (burst 14, then 1/min): cheap requests until 429"
+step "9. per-IP rate limit (burst 20, then 1/min): cheap requests until 429"
 for i in $(seq 1 6); do
 	code=$(curl -s -D "$S/h.txt" -o "$S/resp.json" -w '%{http_code}' -H 'Content-Type: application/json' \
 		--data-binary '{"realm":"pqvault","func":"Deposit","args":[]}' "$API/v1/relay")
