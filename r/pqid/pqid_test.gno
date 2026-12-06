@@ -285,6 +285,8 @@ func TestRender(t *testing.T) {
 		uassert.True(t, strings.Contains(home, s), "home page lacks "+s)
 	}
 	uassert.True(t, strings.Contains(Render(string(mallory)), "No post-quantum key"))
+	evil := Render("[x](https://example.com) <b>")
+	uassert.False(t, strings.Contains(evil, "example.com"), "Render echoed its path")
 	uassert.Equal(t, "/r/slhgno/pqid:"+string(bob), webPath(string(bob)))
 }
 

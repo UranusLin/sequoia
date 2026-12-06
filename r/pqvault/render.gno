@@ -48,6 +48,9 @@ func Render(path string) string {
 }
 
 func renderOwner(owner address) string {
+	if !owner.IsValid() {
+		return "# pqvault\n\nNot an address. Use `:<g1... address>`.\n" // the path is not echoed
+	}
 	var b strings.Builder
 	b.WriteString("# pqvault: " + string(owner) + "\n\n")
 	b.WriteString("| | |\n|---|---|\n")

@@ -94,6 +94,9 @@ An SLH-DSA-SHA2-128f verification costs about 110 M gas (gno test).
 `
 
 func renderAddress(addr address) string {
+	if !addr.IsValid() {
+		return "# pqid\n\nNot an address. Use `:<g1... address>`.\n" // the path is not echoed
+	}
 	var b strings.Builder
 	b.WriteString("# pqid: " + string(addr) + "\n\n")
 	rec, ok := records.Get(string(addr)).(*record)
