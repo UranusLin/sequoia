@@ -144,7 +144,7 @@ gno test ./...                      # all nine Gno packages
 (cd relayer && go test -race ./...)
 gno fmt -diff ./p/... ./r/... ./conformance/...
 gno lint ./p/... ./r/... ./conformance/...
-tools/mutants.sh                    # 95 deliberate breaks, each must fail a test (needs the files committed)
+tools/mutants.sh                    # 98 deliberate breaks, each must fail a test (needs the files committed)
 tools/e2e/gnodev-e2e.sh 2>&1 | tee .scratch/e2e.log            # local chain, see docs/e2e-gnodev.md
 tools/e2e/relayer-e2e.sh 2>&1 | tee .scratch/relayer-e2e.log   # the relayer and the funder, see docs/relayer.md
 tools/gas-growth.sh 1000            # gas as the realms fill up (about 4 minutes)
@@ -196,13 +196,13 @@ test files 12-44 KB.
 
 ## What the tests show
 
-40 Gno tests in nine packages, 12 Go tests for pqsign, 37 for the relayer module (relayer, funder, and
+40 Gno tests in nine packages, 13 Go tests for pqsign, 37 for the relayer module (relayer, funder, and
 the shared `guard` and `gnochain` packages; also under `-race`), 52 website unit tests and 8 live
 Playwright tests against the dev stack (plus one against the offline preview). Realm signatures are real:
 `tools/fixturegen` makes them with CIRCL from deterministic keys, and regenerating them gives identical
 files. Each fixture records the message it signed, and the tests check that the realm's Digest helper
 returns exactly those bytes. `tools/mutants.sh` disables or weakens each security check below, one at a
-time (66 in Gno, 23 in Go, 6 in the website's TypeScript), and requires a test to fail.
+time (66 in Gno, 26 in Go, 6 in the website's TypeScript), and requires a test to fail.
 
 **`p/slhdsa`** (15 tests):
 - One valid NIST ACVP case per parameter set, plus the same case with the last bit flipped.
@@ -307,11 +307,13 @@ Approvals by non-members are refused, and so is k4's signature for frank. Expire
 The threshold passes the proposal, and a later approval is refused. Councils and proposals are listed 20
 per page.
 
-**`tools/pqsign`** (12 Go tests): parsing, every field check, the deadline window, the standalone ID
+**`tools/pqsign`** (13 Go tests): parsing, every field check, the deadline window, the standalone ID
 against the fixtures, **the bound key printed in full**, **`sign` refusing registry actions without the
 full SHA-256 of the key (a 16-hex prefix is refused) or the revoked ID**, **the registry cross-check** (a
 future nonce, another epoch, another key, a register at a non-zero nonce, a bind of an existing ID are
-refused), qeval parsing including `( string)`, the proof-of-work solver.
+refused), qeval parsing including `( string)`, the proof-of-work solver, and the gates the commands go
+through: a future nonce refused by the action path and by `sign`, and confirmation asked for every
+registry action unless `-yes`.
 
 **`relayer/`** (37 Go tests, `-race`): the previous allowlist, limit, queue, CORS and secrecy tests, and:
 **proof of work** (forged or foreign token, another key, another action, a nonce that does not solve it,
@@ -362,8 +364,7 @@ What the tests do not cover:
   that a test can create also has another address.
 - `sanitize.TableCell` around the admin IDs in `r/pqconfig.Render` has no mutant: the IDs are checked
   active pqid IDs, which contain only `[a-z0-9]`, so escaping them changes nothing a test can see.
-- pqsign's call sites of the registry cross-check and of the confirmation prompt are not unit-tested (they
-  need gnokey and a terminal); the functions are, and the e2e runs go through them (with `-yes`). The
+- pqsign's terminal prompt itself (`/dev/tty`) is not tested; the gate that decides to ask is. The
   website's display of the bound key is checked by the live e2e only, not by a mutant.
 
 ## Measured numbers
