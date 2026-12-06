@@ -40,9 +40,10 @@ export function useSignedCall(client: ChainClient = defaultClient) {
     };
   }, []);
 
+  /** `spec` may be a function, so that errors while building it (a node that is down) land in the log too. */
   const run = useCallback(
-    async (spec: CallSpec, signer: Signer) => {
-      setS({ step: 'digest', spec, preview });
+    async (specOrBuild: CallSpec | (() => Promise<CallSpec>), signer: Signer) => {
+      setS({ step: 'digest', preview });
       let t0 = 0;
       const timed: Signer = {
         pk: signer.pk,
@@ -54,6 +55,8 @@ export function useSignedCall(client: ChainClient = defaultClient) {
         },
       };
       try {
+        const spec = typeof specOrBuild === 'function' ? await specOrBuild() : specOrBuild;
+        if (alive.current) setS((p) => ({ ...p, spec }));
         const result = await signedCall(client, config.realms, spec, timed, (step, message, context) => {
           if (!alive.current) return;
           setS((p) => ({

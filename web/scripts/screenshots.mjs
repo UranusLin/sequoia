@@ -1,46 +1,31 @@
-// Captures review screenshots of the built site (offline preview) with
-// Playwright's Chromium. Fails if the page requests anything off localhost.
-// Usage: pnpm build && pnpm screenshots   (starts vite preview on :5289)
+// Review screenshots of the site against the live local stack
+// (tools/dev-stack.sh), with Playwright's Chromium. Builds into dist-live,
+// serves it on 127.0.0.1:5289, runs the flows for real (register, post,
+// attest, fund, withdraw), and writes web/screenshots/*.png at 1440x900 and
+// 390x844. Files whose content came from the chain have "live" in the name.
+// Also checks for horizontal overflow at 1440, 1024, 768, 390 and 375 px, and
+// fails if the page requests anything that is not on localhost.
+// Usage: tools/dev-stack.sh && pnpm screenshots
 import { chromium } from 'playwright';
-import { spawn } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { build, serve } from './serve.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const out = join(here, '..', 'screenshots');
 mkdirSync(out, { recursive: true });
-const PORT = 5289;
-const URL_ = `http://127.0.0.1:${PORT}/`;
+for (const f of readdirSync(out)) if (f.endsWith('.png')) rmSync(join(out, f));
 
-const server = spawn(
-  'pnpm',
-  ['exec', 'vite', 'preview', '--port', String(PORT), '--strictPort', '--host', '127.0.0.1'],
-  {
-    cwd: join(here, '..'),
-    stdio: 'ignore',
-  },
-);
-const stop = () => server.kill('SIGTERM');
-process.on('exit', stop);
-
-async function waitUp() {
-  for (let i = 0; i < 50; i++) {
-    try {
-      if ((await fetch(URL_)).ok) return;
-    } catch {
-      /* not yet */
-    }
-    await new Promise((r) => setTimeout(r, 200));
-  }
-  throw new Error('preview server did not start');
-}
+await build({ outDir: 'dist-live' });
+const server = await serve({ outDir: 'dist-live', port: 5289 });
 
 const offsite = [];
 const overflow = [];
 const timings = {};
+const SIGN = 90_000;
 
-async function shoot(browser, vp, tag, save = true) {
+async function shoot(browser, vp, tag, save) {
   const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 1 });
   const page = await ctx.newPage();
   page.on('request', (r) => {
@@ -49,15 +34,29 @@ async function shoot(browser, vp, tag, save = true) {
       offsite.push(r.url());
   });
   page.on('pageerror', (e) => console.error(`[${tag}] page error:`, e.message));
-  await page.goto(URL_, { waitUntil: 'networkidle' });
+  await page.goto(server.url, { waitUntil: 'networkidle' });
   await page.evaluate(() => document.fonts.ready);
+  await page.locator('.netstate-live .dot-ok').waitFor({ timeout: 15_000 });
   await page.waitForTimeout(3200); // the hero's rings ink in
-  const snap = async (name) => {
+  const check = async (name) => {
     const [sw, iw] = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
     if (sw > iw) overflow.push(`${tag} ${name}: page is ${sw}px wide in a ${iw}px viewport`);
+    const wide = await page.evaluate(() =>
+      [...document.querySelectorAll('main *')]
+        .filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.right > window.innerWidth + 1 && !el.closest('.table-wrap, .cmd, pre');
+        })
+        .slice(0, 3)
+        .map((el) => `${el.tagName.toLowerCase()}.${[...el.classList].join('.')}`),
+    );
+    if (wide.length) overflow.push(`${tag} ${name}: elements past the right edge: ${wide.join(', ')}`);
+  };
+  const snap = async (name) => {
+    await check(name);
     if (save) await page.screenshot({ path: join(out, `${name}-${tag}.png`) });
   };
-  const at = async (sel, offset = 0) => {
+  const at = async (sel, offset = 16) => {
     await page.evaluate(
       ([s, o]) => {
         const el = document.querySelector(s);
@@ -65,88 +64,100 @@ async function shoot(browser, vp, tag, save = true) {
       },
       [sel, offset],
     );
-    await page.waitForTimeout(250);
+    await page.waitForTimeout(300);
   };
 
-  await snap('01-hero');
-  await at('#how');
-  await snap('02-how-it-works');
-  await at('.specimen-msg', 20);
-  await snap('03-message-specimen');
+  await snap('01-hero-live');
 
-  // Board: generate, register, sign a post; capture mid-flow and done.
+  // Board: generate, register, sign a post; all through the relayer.
   await at('#board');
-  await page.getByRole('button', { name: /Generate a key/ }).click();
-  await page.getByRole('button', { name: /Register it/ }).waitFor();
-  timings.keygen = await page.locator('text=/keygen \\d+ ms/').first().textContent();
-  await page.getByRole('button', { name: /Register it/ }).click();
-  await page.locator('.flow-active').first().waitFor();
-  await at('.keypanel', 20);
-  await snap('04-board-registering');
-  await page.locator('.keypanel .ok').waitFor({ timeout: 60_000 });
+  await page.getByRole('button', { name: /^Generate a key/ }).click();
+  await page.getByRole('button', { name: /Register it \(relayed\)/ }).click();
+  await page.locator('.keypanel .ok').waitFor({ timeout: SIGN });
+  await page.locator('.compose textarea').fill(`Posted from a ${vp.width}px browser with no account.`);
   await page.getByRole('button', { name: 'Sign and post' }).click();
-  await page.locator('.compose ~ .flow .flow-active').waitFor();
-  await at('.compose', 20);
-  await page.waitForTimeout(300);
-  await snap('05-board-signing');
-  await page.locator('.own-trace').waitFor({ timeout: 60_000 });
-  timings.sign = await page.locator('.compose ~ .flow .flow-timer').first().textContent();
-  await page.waitForTimeout(3000);
-  await at('.compose ~ .flow', 20);
-  await snap('06-board-posted');
-  await at('.own-trace', 20);
-  await snap('07-board-own-section');
+  await page.locator('.posts li.post-mine').waitFor({ timeout: SIGN });
+  timings[`sign-${tag}`] = await page.locator('.compose ~ .flow .flow-timer').first().textContent();
+  await at('.compose ~ .flow');
+  await snap('02-board-posted-live');
+  await at('.board');
+  await snap('03-board-list-live');
 
-  // Verify: a valid fixture, then a flipped bit in layer 3.
+  // Notary: a file hashed in the page, attested, looked up.
+  await at('#notary');
+  await page.locator('#notary .dropzone input[type=file]').setInputFiles({
+    name: 'minutes.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from(`minutes ${Date.now()}\n`),
+  });
+  await page.getByRole('button', { name: 'Sign and attest' }).click();
+  await page.locator('#notary .lookup tbody tr').first().waitFor({ timeout: SIGN });
+  await at('#notary .dropzone', 40);
+  await snap('04-notary-live');
+
+  // Vault: fund my identity (demo funder), then withdraw part of it.
+  await at('#vault');
+  await page.getByRole('button', { name: /Fund my identity/ }).click();
+  await page.locator('#vault .actions .mono', { hasText: 'deposited' }).waitFor({ timeout: 60_000 });
+  await page.getByRole('button', { name: 'Sign and withdraw' }).click();
+  await page.locator('#vault .receipt').waitFor({ timeout: SIGN });
+  await page.waitForTimeout(2500);
+  await page.locator('#vault .form-grid .link').click();
+  await page.waitForTimeout(600);
+  await at('#vault .readout');
+  await snap('05-vault-live');
+
+  await at('#council');
+  await page.locator('#council .readout tbody tr').first().waitFor();
+  await at('#council .readout');
+  await snap('06-council-live');
+  await at('#admin');
+  await page.locator('#admin .readout .specimen').waitFor();
+  await at('#admin .readout');
+  await snap('07-admin-live');
+
+  // Verify: a valid fixture, then a flipped bit in layer 3 (pure browser).
   await at('#verify');
-  await page.locator('#verify select').first().selectOption('pqboard/k4_p0');
+  await page.locator('#verify .verify-inputs select').first().selectOption('pqboard/k4_p0');
   await page.waitForTimeout(3000);
-  await at('.verify-out', 20);
+  await at('.verify-out');
   await snap('08-verify-valid');
-  await page.locator('#verify select').nth(1).selectOption('l3');
+  await page.locator('#verify .verify-inputs select').nth(1).selectOption('l3');
   await page.getByRole('button', { name: 'Flip one bit' }).click();
   await page.waitForTimeout(3000);
-  await at('.verify-out', 20);
+  await at('.verify-out');
   await snap('09-verify-tampered');
-  await at('#verify .legend', 40);
-  await snap('10-verify-tampered-legend');
+  // And a live post re-verified from the chain.
+  await at('.live-verify');
+  await page.locator('.live-verify button.link').click();
+  await page.waitForTimeout(500);
+  await page.locator('.live-verify select').selectOption({ index: 1 });
+  await page.getByRole('button', { name: 'Re-verify from the chain' }).click();
+  await page.locator('.live-verify .sources').waitFor({ timeout: 30_000 });
+  await page.waitForTimeout(3000);
+  await at('.live-verify');
+  await snap('10-verify-live-post-live');
 
-  // Council: second key, 2-of-2, propose (signed), approve with the second key.
-  await at('#council');
-  await page.getByRole('button', { name: /Set up a 2-of-2 council/ }).click();
-  await page.getByRole('button', { name: /Propose as you/ }).waitFor({ timeout: 60_000 });
-  await page.getByRole('button', { name: /Propose as you/ }).click();
-  await page.locator('#council .tally li.ok').first().waitFor({ timeout: 60_000 });
-  await page.getByRole('button', { name: /Approve as the second key/ }).click();
-  await page.locator('#council .tally-state .ok').waitFor({ timeout: 60_000 });
-  await at('#council .council', 20);
-  await snap('14-council-passed');
-
-  await at('#vault');
-  await snap('11-vault');
-  await at('#use');
-  await snap('12-use');
   await at('#limits');
-  await snap('13-limits');
+  await snap('11-limits');
   await ctx.close();
 }
 
 try {
-  await waitUp();
   const browser = await chromium.launch();
-  await shoot(browser, { width: 1440, height: 900 }, 'desktop');
-  await shoot(browser, { width: 390, height: 844 }, 'mobile');
-  await shoot(browser, { width: 375, height: 812 }, 'w375', false); // overflow check only
+  await shoot(browser, { width: 1440, height: 900 }, 'desktop', true);
+  await shoot(browser, { width: 390, height: 844 }, 'mobile', true);
+  for (const w of [1024, 768, 375]) await shoot(browser, { width: w, height: 900 }, `w${w}`, false);
   await browser.close();
   console.log('timings', JSON.stringify(timings));
   if (overflow.length) {
     console.error('Horizontal overflow:', overflow);
     process.exitCode = 1;
-  } else console.log('No horizontal overflow at 1440, 390 or 375 px.');
+  } else console.log('No horizontal overflow at 1440, 1024, 768, 390 or 375 px.');
   if (offsite.length) {
     console.error('Off-site requests:', offsite);
     process.exitCode = 1;
   } else console.log('No off-site requests.');
 } finally {
-  stop();
+  server.stop();
 }

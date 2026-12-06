@@ -266,12 +266,15 @@ main {
 .hero h1 {
   font-family: var(--display);
   font-weight: 400;
-  font-size: clamp(2.35rem, 5.4vw, 4.6rem);
-  line-height: 1.02;
+  font-size: clamp(2rem, 4.4vw, 4rem);
+  line-height: 1.04;
   letter-spacing: -0.02em;
   margin: 0.4rem 0 1.4rem;
-  max-width: 15ch;
+  max-width: 13em;
   text-wrap: balance;
+}
+.hero h1 .nw {
+  white-space: nowrap;
 }
 .hero h1 em {
   font-style: normal;
@@ -1301,6 +1304,9 @@ input[type='checkbox'] {
   font-size: 0.78em;
   min-width: 0;
 }
+.id .mono:not(.wrap) {
+  white-space: nowrap;
+}
 .id .wrap {
   overflow-wrap: anywhere;
 }
@@ -1421,6 +1427,16 @@ table.data td.mono {
 .hash-out {
   margin: 0.8rem 0;
 }
+.hash-src {
+  display: block;
+  overflow-wrap: normal;
+}
+.label .link {
+  font-size: inherit;
+  letter-spacing: inherit;
+  text-transform: none;
+  margin-left: 0.3rem;
+}
 .lookup {
   margin: 1.2rem 0;
   max-width: 48rem;
@@ -1491,6 +1507,25 @@ table.data td.mono {
 @media (max-width: 640px) {
   body {
     font-size: 1rem;
+  }
+  .netstate-live .long {
+    display: none;
+  }
+  .masthead nav ol {
+    margin-top: 0.4rem;
+  }
+  /* The whole cross-section in the first viewport (390x844). */
+  .hero {
+    padding-top: 1.1rem;
+    gap: 0.4rem;
+  }
+  .hero h1 {
+    font-size: min(2rem, 8.2vw);
+    margin-bottom: 0.5rem;
+  }
+  .hero-figure .cross-section {
+    max-width: min(100%, 19.5rem);
+    margin: 0 auto;
   }
   .masthead {
     grid-template-columns: 1fr;

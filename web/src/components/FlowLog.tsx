@@ -82,7 +82,14 @@ export function FlowLog({ state, title }: { state: CallState; title: string }) {
       {state.step === 'error' && (
         <div className="flow-error" role="alert">
           <p>
-            <span className="label">{relayErr ? labelOf(relayErr) : 'Refused'}</span> {state.error}
+            <span className="label">
+              {relayErr
+                ? labelOf(relayErr)
+                : state.cause instanceof NodeDownError
+                  ? 'Node not answering'
+                  : 'Refused'}
+            </span>{' '}
+            {state.error}
           </p>
           {relayErr?.detail.realmError && relayErr.failure !== 'refused-in-simulation' && (
             <p className="mono small">realm: {relayErr.detail.realmError}</p>

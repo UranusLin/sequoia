@@ -60,8 +60,8 @@ export function LiveStatus() {
         <span>relayer offline</span>
       ) : b ? (
         <span>
-          relayer budget <span className="mono">{g(b.gasRemaining)}</span> gas,{' '}
-          <span className="mono">{g(b.ugnotRemaining)}</span> ugnot left today
+          <span className="long">relayer </span>budget <span className="mono">{g(b.gasRemaining)}</span> gas,{' '}
+          <span className="mono">{g(b.ugnotRemaining)}</span> ugnot<span className="long"> left today</span>
         </span>
       ) : (
         <span>relayer …</span>

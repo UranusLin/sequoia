@@ -19,7 +19,12 @@ export function Hero() {
       <div className="hero-head">
         <p className="label">Plate I · Sequoia · a survey of one verification</p>
         <h1 id="hero-title">
-          Any Gno.land realm can require a <em>post-quantum</em> signature before it acts.
+          {/* Phrases never break inside, so the lines read naturally at every width. */}
+          <span className="nw">Any Gno.land realm</span> <span className="nw">can require a</span>{' '}
+          <span className="nw">
+            <em>post-quantum</em> signature
+          </span>{' '}
+          <span className="nw">before it acts.</span>
         </h1>
       </div>
       <div className="hero-body">

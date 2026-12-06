@@ -133,7 +133,7 @@ export function Vault() {
   async function withdraw() {
     if (!ident || !signer) return;
     await call.run(
-      withdrawSpec(config.realms, ident.id, to, Number(amount), await deadlineFromNow(client)),
+      async () => withdrawSpec(config.realms, ident.id, to, Number(amount), await deadlineFromNow(client)),
       signer,
     );
     refresh();
@@ -276,7 +276,7 @@ export function Notary() {
   async function attest() {
     if (!ident || !signer || !hash) return;
     const r = await call.run(
-      attestSpec(config.realms, ident.id, hash, note, await deadlineFromNow(client)),
+      async () => attestSpec(config.realms, ident.id, hash, note, await deadlineFromNow(client)),
       signer,
     );
     if (r) look(hash);
@@ -348,7 +348,7 @@ export function Notary() {
         </details>
         <p className="mono small wrap hash-out">
           SHA-256 {hash || '–'}
-          {source && <span className="muted"> · {source}</span>}
+          {source && <span className="muted hash-src">{source}</span>}
         </p>
         <NeedsKey what="Attesting needs a registered identity">
           <label className="field">

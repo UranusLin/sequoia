@@ -37,7 +37,10 @@ export function KeyPanel() {
 
   async function register() {
     if (!ident || !signer) return;
-    const r = await reg.run(registerSpec(config.realms, ident.pk, await deadlineFromNow(client)), signer);
+    const r = await reg.run(
+      async () => registerSpec(config.realms, ident.pk, await deadlineFromNow(client)),
+      signer,
+    );
     if (r) setRegistered(true);
   }
 

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RpcChain } from './rpc';
-import { NodeDownError, RelayError, evalString } from './types';
+import { NodeDownError, RelayError, evalString, evalStrings } from './types';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -169,6 +169,12 @@ describe('RpcChain (stubbed responses in the shapes captured from gnodev and rel
     await expect(c.eval('gno.land/r/slhgno/pqboard', 'DigestPost("pq1aaaa", "hi", 100)')).rejects.toThrow(
       /^pqid: invalid standalone ID "pq1aaaa"$/,
     );
+  });
+
+  it('reads multi-value qeval results, including a zero-value string printed as ( string)', () => {
+    // pqconfig.Admin() with no pending offer, as gnodev v1.8.1 prints it.
+    expect(evalStrings('("pq1f4ef" string)\n( string)')).toEqual(['pq1f4ef', '']);
+    expect(evalStrings('("" string)\n("" string)')).toEqual(['', '']);
   });
 
   it('looks up a base64 txHash with the tx method', async () => {

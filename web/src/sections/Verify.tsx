@@ -49,6 +49,7 @@ export function Verify() {
   );
   const [region, setRegion] = useState(regions[regions.length - 4].k);
   const [play, setPlay] = useState(0);
+  const [fixture, setFixture] = useState('');
 
   /** Verifies; a valid result becomes the reference for later tampering. */
   function run(i: Inputs = inp) {
@@ -143,6 +144,7 @@ export function Verify() {
         msgIsText: false,
       };
       setInp(next);
+      setFixture('');
       run(next);
       setLive({ sources: r.sources });
     } catch (e) {
@@ -221,7 +223,13 @@ export function Verify() {
           <div className="actions">
             <label className="field field-inline">
               <span>Fixture</span>
-              <select onChange={(e) => e.target.value && load(e.target.value as Fx)} defaultValue="">
+              <select
+                value={fixture}
+                onChange={(e) => {
+                  setFixture(e.target.value);
+                  if (e.target.value) load(e.target.value as Fx);
+                }}
+              >
                 <option value="" disabled>
                   choose…
                 </option>

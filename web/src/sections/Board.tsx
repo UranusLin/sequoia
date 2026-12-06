@@ -46,7 +46,10 @@ export function Board() {
 
   async function send() {
     if (!ident || !signer) return;
-    const r = await post.run(postSpec(config.realms, ident.id, text, await deadlineFromNow(client)), signer);
+    const r = await post.run(
+      async () => postSpec(config.realms, ident.id, text, await deadlineFromNow(client)),
+      signer,
+    );
     if (r) {
       await load();
       window.dispatchEvent(new Event('sequoia:board-changed'));

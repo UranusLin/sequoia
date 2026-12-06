@@ -99,6 +99,8 @@ export class RelayError extends ChainError {
 
 /** Extracts the string from a qeval result such as `("abc" string)`. */
 export function evalString(raw: string): string {
+  // Gno v1.8.1 prints a zero-value (never assigned) string result as `( string)`.
+  if (/^\s*\( string\)\s*$/.test(raw)) return '';
   const m = /^\s*\(("(?:[^"\\]|\\.)*") string\)\s*$/m.exec(raw);
   if (!m) throw new ChainError(`unexpected qeval result: ${raw.slice(0, 200)}`);
   return JSON.parse(m[1]) as string;
