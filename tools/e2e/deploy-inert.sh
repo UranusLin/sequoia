@@ -73,8 +73,12 @@ EOF
 start
 echo "node up with code_submission_policy=$(gnokey query params/vm:p:code_submission_policy -remote $RPC 2>/dev/null | sed -n 's/^data: //p')"
 
-send() { echo pw | gnokey maketx send -to "$1" -send "$2" -gas-fee 1000000ugnot -gas-wanted 2000000 -broadcast \
-	-chainid $CHAIN -remote $RPC -home "$H" -insecure-password-stdin test1 | grep -q 'OK!'; }
+send() {
+	local out
+	out=$(echo pw | gnokey maketx send -to "$1" -send "$2" -gas-fee 1000000ugnot -gas-wanted 2000000 -broadcast \
+		-chainid $CHAIN -remote $RPC -home "$H" -insecure-password-stdin test1 2>&1) || true
+	grep -q 'OK!' <<<"$out" || { echo "send failed: $out" >&2; exit 1; }
+}
 send "$DEP" 100000000ugnot
 send "$APP" 50000000ugnot
 bal() { gnokey query bank/balances/"$1" -remote $RPC | sed -n 's/^data: "\([0-9]*\)ugnot"$/\1/p'; }
