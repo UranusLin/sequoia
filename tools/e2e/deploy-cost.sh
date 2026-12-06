@@ -19,6 +19,13 @@ export PATH=$HOME/.gno/bin:$PATH
 RPC=${RPC:-127.0.0.1:26657}
 H=$ROOT/.scratch/node/keys
 MNEMONIC="source bonus chronic canvas draft south burst lottery vacant surface solve popular case indicate oppose farm nothing bullet exhibit title speed wink action roast"
+# Wait for a few blocks: an addpkg sent while the lazy genesis is still
+# settling was refused as "unauthorized" once.
+for _ in $(seq 1 180); do
+	h=$(curl -sf "http://$RPC/status" | sed -n 's/.*"latest_block_height": *"\([0-9]*\)".*/\1/p')
+	[ -n "$h" ] && [ "$h" -ge 3 ] && break
+	sleep 1
+done
 gnokey list -home "$H" 2>/dev/null | grep -q test1 ||
 	printf '%s\npw\npw\n' "$MNEMONIC" | gnokey add test1 -recover -home "$H" -insecure-password-stdin >/dev/null
 

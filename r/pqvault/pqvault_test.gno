@@ -130,6 +130,7 @@ func TestVault(cur realm, t *testing.T) {
 	// Rotate erin's key (both signatures); the old key stops working.
 	testing.SetRealm(testing.NewUserRealm(erin))
 	pqid.Rotate(cross(cur), e, param, k2, dl, sigOf(t, "erin_rotate"), sigOf(t, "erin_rotate_new"))
+	expectDigest(t, DigestWithdraw(e, recipient, 100, dl), "erin_w1_k2") // the worked example in docs/message-format.md
 	uassert.AbortsContains(t, cur, "invalid signature", func() {
 		Withdraw(cross(cur), e, recipient, 100, dl, sigOf(t, "erin_w1_k1"))
 	})
