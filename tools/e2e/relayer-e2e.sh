@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# End-to-end run of relayer/ on a local gnodev chain, driven only through the
+# relayer's HTTP API. pqsign makes the SLH-DSA keys and signatures; gnokey is
+# used only to read the chain (digests, balances, sequence), never to send.
+#
+#   tools/e2e/relayer-e2e.sh 2>&1 | tee .scratch/relayer-e2e.log
+#
+# Everything lives in .scratch/relayer-e2e (git-ignored). The relayer key is
+# a throwaway generated here into a scratch gnokey home that gnodev premines;
+# the user's default gno home is never touched. The mnemonic is passed to the
+# relayer in its environment and never printed.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+S=$ROOT/.scratch/relayer-e2e
+KH=$S/gnokey
+RPC=127.0.0.1:46657
+API=http://127.0.0.1:48090         # relayer, simulation on
+API_NOSIM=http://127.0.0.1:48091   # second relayer on the same key, simulation off
+PW=relayer-e2e-throwaway
+NS=slhgno
+PQID=gno.land/r/$NS/pqid BOARD=gno.land/r/$NS/pqboard NOTARY=gno.land/r/$NS/pqnotary
+export PATH=$HOME/.gno/bin:$PATH GNOROOT=${GNOROOT:-$HOME/.gno/src}
+
+rm -rf "$S" && mkdir -p "$S"
+cd "$ROOT"
+(cd tools/pqsign && go build -o "$S/pqsign" .)
+(cd relayer && go build -o "$S/relayer" .)
+
+MNEMONIC=$(gnokey generate 2>/dev/null)
+printf '%s\n%s\n%s\n' "$MNEMONIC" "$PW" "$PW" | gnokey add relayer -recover -home "$KH" -insecure-password-stdin >/dev/null 2>&1
+RELAYER=$(gnokey list -home "$KH" | sed -n 's/^.*relayer (local) - addr: \(g1[a-z0-9]*\) .*/\1/p')
+echo "relayer account (throwaway, premined by gnodev): $RELAYER"
+
+PIDS=()
+cleanup() {
+	for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
+	for p in "${PIDS[@]}"; do wait "$p" 2>/dev/null || true; done
+}
+trap cleanup EXIT
+
+# Only the packages this flow needs; r/pqconfig (which the other e2e patches
+# into a scratch copy) is not loaded, so no second copy of it is created.
+gnodev local -home "$KH" -no-web -no-watch -node-rpc-listener "$RPC" \
+	./p/slhdsa ./r/pqid ./r/pqvault ./r/pqnotary ./r/pqboard ./r/pqcouncil >"$S/gnodev.log" 2>&1 &
+PIDS+=($!)
+for _ in $(seq 1 120); do grep -q "node is ready" "$S/gnodev.log" && break; sleep 1; done
+grep -q "node is ready" "$S/gnodev.log" || { cat "$S/gnodev.log"; exit 1; }
+
+start_relayer() { # listen-port simulate logfile
+	env -i PATH="$PATH" HOME="$S" \
+		RELAYER_MNEMONIC="$MNEMONIC" RELAYER_LISTEN="127.0.0.1:$1" RELAYER_RPC_URL="http://$RPC" \
+		RELAYER_CHAIN_ID=dev RELAYER_NAMESPACE=$NS RELAYER_SIMULATE="$2" \
+		RELAYER_ALLOWED_ORIGINS=http://localhost:5173 \
+		RELAYER_IP_PER_MIN=1 RELAYER_IP_BURST=9 RELAYER_GLOBAL_PER_MIN=60 RELAYER_GLOBAL_BURST=20 \
+		"$S/relayer" >"$3" 2>&1 &
+	PIDS+=($!)
+	for _ in $(seq 1 30); do curl -sf "http://127.0.0.1:$1/v1/health" >/dev/null && return; sleep 1; done
+	cat "$3"
+	exit 1
+}
+start_relayer 48090 true "$S/relayer.log"
+start_relayer 48091 false "$S/relayer-nosim.log"
+
+step() { printf '\n===== %s\n' "$*"; }
+# post URL FILE: POST a JSON body, print status and response (long base64 elided).
+post() {
+	local code
+	code=$(curl -s -o "$S/resp.json" -w '%{http_code}' -H 'Content-Type: application/json' \
+		-H 'Origin: http://localhost:5173' --data-binary @"$2" "$1/v1/relay")
+	echo "HTTP $code $(sed -E 's/[A-Za-z0-9+\/]{200,}=*/<base64 elided>/g' "$S/resp.json")"
+}
+body() { # realm func args... -> $S/body.json
+	local realm=$1 fn=$2
+	shift 2
+	jq -n --arg realm "$realm" --arg fn "$fn" '{realm: $realm, func: $fn, args: $ARGS.positional}' --args "$@" >"$S/body.json"
+	echo "request: $realm.$fn, $(wc -c <"$S/body.json" | tr -d ' ') bytes"
+}
+qeval() { gnokey query vm/qeval -remote "$RPC" -data "$1" | sed -n 's/^data: (\(.*\))$/\1/p'; }
+digest() { qeval "$1" | sed -n 's/^"\(.*\)" string$/\1/p'; }
+sign() { "$S/pqsign" sign -key "$1" -msg "$2" 2>/dev/null; }
+height() { curl -s "http://$RPC/status" | jq -r .result.sync_info.latest_block_height; }
+balance() { gnokey query "bank/balances/$RELAYER" -remote "$RPC" | sed -n 's/^data: //p'; }
+sequence() { gnokey query "auth/accounts/$RELAYER" -remote "$RPC" | sed -n 's/.*"sequence": *"\([0-9]*\)".*/\1/p'; }
+account() { echo "relayer balance $(balance), sequence $(sequence)"; }
+
+step "0. health and config (public, no secrets)"
+curl -s "$API/v1/health" | jq -c .
+curl -s "$API/v1/config" | jq -c '{chainId, rpcUrl, relayer, realms, simulate, gasFee, maxDeposit, maxBodyBytes, limits,
+	allowlist: [.allowlist[] | "\(.realm).\(.func) gas<=\(.gasWanted) args=\([.args[].type] | join(","))"]}'
+echo "CORS preflight, allowed origin:    $(curl -s -o /dev/null -w '%{http_code}' -X OPTIONS -H 'Origin: http://localhost:5173' "$API/v1/relay")"
+echo "CORS preflight, other origin:      $(curl -s -o /dev/null -w '%{http_code}' -X OPTIONS -H 'Origin: https://evil.example' "$API/v1/relay")"
+
+step "1. a visitor's key (no account, no wallet): pqsign keygen"
+"$S/pqsign" keygen -out "$S/v.key" | sed 's/^public key: .*/public key:    <32 bytes>/'
+read -r PARAM PK SID < <("$S/pqsign" pubkey -key "$S/v.key")
+account
+
+step "2. register the standalone identity through the relayer"
+DL=$(($(height) + 100))
+MSG=$(digest "$PQID.DigestRegister(\"$PARAM\", \"$PK\", $DL)")
+body "$PQID" Register "$PARAM" "$PK" "$DL" "$(sign "$S/v.key" "$MSG")"
+post "$API" "$S/body.json"
+echo "pqid.KindOf: $(qeval "$PQID.KindOf(\"$SID\")")"
+account
+
+step "3. post to the board through the relayer"
+DL=$(($(height) + 100))
+TEXT="hello from a browser key with no account"
+MSG=$(digest "$BOARD.DigestPost(\"$SID\", \"$TEXT\", $DL)")
+body pqboard Post "$SID" "$TEXT" "$DL" "$(sign "$S/v.key" "$MSG")"
+post "$API" "$S/body.json"
+account
+
+step "4. attest a document hash in the notary through the relayer"
+HASH=$(printf 'Sequoia relayer e2e document\n' | shasum -a 256 | awk '{print $1}')
+DL=$(($(height) + 100))
+MSG=$(digest "$NOTARY.DigestAttest(\"$SID\", \"$HASH\", \"via relayer\", $DL)")
+body pqnotary Attest "$SID" "$HASH" "via relayer" "$DL" "$(sign "$S/v.key" "$MSG")"
+post "$API" "$S/body.json"
+gnokey query vm/qrender -remote "$RPC" -data "$NOTARY:hash/$HASH" | sed -n 's/^data: //p' | head -8
+account
+
+step "5. refused: a function not on the allowlist (pqvault.Deposit), and an unknown field (\"send\")"
+body pqvault Deposit "$SID"
+post "$API" "$S/body.json"
+printf '{"realm":"pqboard","func":"Post","args":[],"send":"1000000ugnot"}' >"$S/body.json"
+post "$API" "$S/body.json"
+
+step "6. refused: oversized body (70,000 bytes)"
+head -c 70000 /dev/zero | tr '\0' 'a' | jq -Rs '{realm: "pqboard", func: "Post", args: [.]}' >"$S/big.json"
+echo "request: $(wc -c <"$S/big.json" | tr -d ' ') bytes"
+post "$API" "$S/big.json"
+
+step "7. bad signature (a valid signature over another note), relayer with simulation ON"
+DL=$(($(height) + 100))
+MSG=$(digest "$NOTARY.DigestAttest(\"$SID\", \"$HASH\", \"what I signed\", $DL)")
+BADSIG=$(sign "$S/v.key" "$MSG")
+body pqnotary Attest "$SID" "$HASH" "what the relayer is asked to attest" "$DL" "$BADSIG"
+account
+post "$API" "$S/body.json"
+account
+
+step "8. the same bad signature, relayer with simulation OFF: it fails in a block and the relayer pays"
+post "$API_NOSIM" "$S/body.json"
+account
+
+step "8b. a second board post right away: the realm refuses it (cooldown) in simulation, nothing broadcast"
+DL=$(($(height) + 100))
+MSG=$(digest "$BOARD.DigestPost(\"$SID\", \"again\", $DL)")
+body pqboard Post "$SID" again "$DL" "$(sign "$S/v.key" "$MSG")"
+post "$API" "$S/body.json"
+account
+
+step "9. per-IP rate limit (burst 9, then 1/min): cheap requests until 429"
+for i in $(seq 1 6); do
+	code=$(curl -s -D "$S/h.txt" -o "$S/resp.json" -w '%{http_code}' -H 'Content-Type: application/json' \
+		--data-binary '{"realm":"pqvault","func":"Deposit","args":[]}' "$API/v1/relay")
+	echo "request $i: HTTP $code $(tr -d '\n' <"$S/resp.json") $(grep -i '^retry-after' "$S/h.txt" | tr -d '\r')"
+	[ "$code" = 429 ] && break
+done
+
+sleep 6 # /v1/health caches chain reads for 5 s
+step "10. health after the run"
+curl -s "$API/v1/health" | jq -c .
+
+step "11. relayer logs (simulation on): one JSON line per request, no signatures"
+cat "$S/relayer.log"
+echo "longest log line: $(awk '{ if (length($0) > m) m = length($0) } END { print m }' "$S/relayer.log") bytes"
+if grep -q -F "$BADSIG" "$S/relayer.log" "$S/relayer-nosim.log"; then echo "FAIL: a signature appears in the logs"; exit 1; fi
+if grep -q -F "$MNEMONIC" "$S/relayer.log" "$S/relayer-nosim.log" "$S/resp.json"; then echo "FAIL: mnemonic leaked"; exit 1; fi
+echo "no signature and no mnemonic in the relayer logs"
