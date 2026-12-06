@@ -144,7 +144,7 @@ SAM_POST_CMD=$("${PQSIGN[@]}" call -key "$S/s2.key" -id "$SAM" -realm "$BOARD" -
 	-payload 'post|hello from a key with no account' \
 	-args '{id}' -args 'hello from a key with no account' -args '{deadline}' \
 	-from relayer -remote "$RPC" -chainid dev -home "$KH" -insecure-password-stdin 2>/dev/null)
-SAM_POST_SIG=$(printf '%s' "$SAM_POST_CMD" | grep -oE '[A-Za-z0-9+/]{2000,}={0,2}' | head -1)
+SAM_POST_SIG=$(printf '%s' "$SAM_POST_CMD" | tr ' ' '\n' | awk 'length > 2000' | head -1)
 echo "$PW" | run eval "$SAM_POST_CMD"
 SAM_POST_N=$(($(gnokey query vm/qeval -remote "$RPC" -data "$BOARD.PostCount()" | sed -n 's/^data: (\([0-9]*\) int)/\1/p') - 1))
 echo "sam's post is post $SAM_POST_N; its signature is kept for step 16b"
