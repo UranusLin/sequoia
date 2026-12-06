@@ -294,6 +294,24 @@ func main() {
 	b.authorize("erin_p1", "k1", board, "erin", 1, dl, "post|second")
 	b.authorize("k4_p0", "k4", board, "sa:k4", 0, dl, "post|from a standalone identity")
 	write(filepath.Join(*root, "r/pqboard/fixtures_test.gno"), "pqboard", *chainID, keys, b.out)
+
+	// r/pqconfig fixtures (admin pattern via p/pqadmin): erin is the first
+	// admin and hands the role to k4's standalone identity.
+	config := r("pqconfig")
+	c := newGen()
+	k4 := standaloneID(keys["k4"])
+	c.bind("erin_bind", "k1", "erin", dl)
+	c.register("k4_register", "k4", dl)
+	c.authorize("erin_set0", "k1", config, "erin", 0, dl, "admin|set-message|hello pq")
+	c.authorize("erin_set0_for_p", "k1", "gno.land/p/"+*ns+"/pqadmin", "erin", 0, dl, "admin|set-message|hello pq")
+	c.authorize("erin_set0_for_appx", "k1", appX, "erin", 0, dl, "admin|set-message|hello pq")
+	c.authorize("k4_offer0", "k4", config, "sa:k4", 0, dl, "admin-offer|"+addrs["frank"])
+	c.authorize("erin_offer1", "k1", config, "erin", 1, dl, "admin-offer|"+k4)
+	c.authorize("k4_accept0_from_frank", "k4", config, "sa:k4", 0, dl, "admin-accept|"+addrs["frank"])
+	c.authorize("k4_accept0", "k4", config, "sa:k4", 0, dl, "admin-accept|"+addrs["erin"])
+	c.authorize("erin_set2", "k1", config, "erin", 2, dl, "admin|set-message|old admin")
+	c.authorize("k4_set1", "k4", config, "sa:k4", 1, dl, "admin|set-message|new admin")
+	write(filepath.Join(*root, "r/pqconfig/fixtures_test.gno"), "pqconfig", *chainID, keys, c.out)
 }
 
 func write(path, pkg, chainID string, keys map[string]*key, fx map[string]fixture) {
