@@ -27,8 +27,27 @@ test('offline preview: every plate runs on the simulator and says so', async () 
     if (u.origin !== origin && !['data:', 'blob:'].includes(u.protocol)) foreign.push(r.url());
   });
   page.on('pageerror', (e) => console.error('page error:', e.message));
+  // The built page carries the Content-Security-Policy (build/csp.ts); nothing may break it.
+  const csp = [];
+  page.on('console', (m) => /Content Security Policy|Refused to /.test(m.text()) && csp.push(m.text()));
+  // Layout shift on load (the hero), as Lighthouse's CLS counts it: shifts without recent input.
+  await page.addInitScript(() => {
+    window.__cls = 0;
+    new PerformanceObserver((l) => {
+      for (const e of l.getEntries()) if (!e.hadRecentInput) window.__cls += e.value;
+    }).observe({ type: 'layout-shift', buffered: true });
+  });
   await page.goto(BASE, { waitUntil: 'networkidle' });
   assert.match(await page.locator('.netstate').textContent(), /Offline preview/);
+  assert.match(
+    (await page.locator('meta[http-equiv=Content-Security-Policy]').getAttribute('content')) ?? '',
+    /^default-src 'none'; .*connect-src 'self';/,
+  );
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForTimeout(1500);
+  const cls = await page.evaluate(() => window.__cls);
+  console.log(`  cumulative layout shift on load: ${cls.toFixed(4)}`);
+  assert.ok(cls < 0.1, `layout shift ${cls}`);
 
   // Board.
   await page.getByRole('button', { name: /^Generate a key/ }).click();
@@ -66,5 +85,6 @@ test('offline preview: every plate runs on the simulator and says so', async () 
   // No live-only parts in the preview.
   assert.equal(await page.locator('.live-verify, .netstate-live, #council .readout').count(), 0);
   assert.deepEqual(foreign, []);
+  assert.deepEqual(csp, [], 'Content-Security-Policy violations');
   await ctx.close();
 });

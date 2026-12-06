@@ -31,6 +31,8 @@ const FUNDER = env.VITE_DEMO_FUNDER_URL;
 const VAULT = env.VITE_REALM_PQVAULT;
 const results = { base: BASE, rpc: RPC, relayer: RELAYER, at: new Date().toISOString(), calls: [], pow: [] };
 let browser;
+// Content-Security-Policy violations in any page (the built page carries the policy from build/csp.ts).
+const cspViolations = [];
 
 async function abci(path, data) {
   const r = await fetch(RPC, {
@@ -85,6 +87,10 @@ async function newPage() {
     }
   });
   page.on('pageerror', (e) => console.error('page error:', e.message));
+  page.on(
+    'console',
+    (m) => /Content Security Policy|Refused to /.test(m.text()) && cspViolations.push(m.text()),
+  );
   await page.goto(BASE, { waitUntil: 'networkidle' });
   return { ctx, page, offsite, relays, order };
 }
@@ -157,6 +163,7 @@ before(async () => {
 
 after(async () => {
   await browser?.close();
+  assert.deepEqual(cspViolations, [], 'Content-Security-Policy violations');
   mkdirSync(join(here, '..', 'test-results'), { recursive: true });
   writeFileSync(join(here, '..', 'test-results', 'live-e2e.json'), JSON.stringify(results, null, 2));
   for (const c of results.calls)
