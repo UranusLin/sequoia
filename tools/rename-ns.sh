@@ -22,5 +22,6 @@ cd "$ROOT"
 git grep -lz 'slhgno' -- '*.gno' '*.toml' '*.go' '*.sh' '*.md' ':!tools/rename-ns.sh' ':!docs/e2e-gnodev.md' ':!docs/message-format.md' |
 	xargs -0 perl -pi -e "s{gno\.land/([pr])/slhgno/}{gno.land/\$1/$NEW/}g; s{(?<![\w.])([pr])/slhgno/}{\$1/$NEW/}g; s{\"slhgno\"}{\"$NEW\"}g; s{^NS=slhgno\$}{NS=$NEW}"
 
-(cd tools/fixturegen && go run . -root ../.. -ns "$NEW")
+# RENAME_NS_NO_FIXTURES=1 skips the fixtures (tools/deploy.sh: it deploys without tests).
+[ -n "${RENAME_NS_NO_FIXTURES:-}" ] || (cd tools/fixturegen && go run . -root ../.. -ns "$NEW")
 echo "namespace is now $NEW"
