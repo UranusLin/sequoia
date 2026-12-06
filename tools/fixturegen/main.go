@@ -29,6 +29,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/cloudflare/circl/sign/slhdsa"
 )
@@ -271,6 +272,28 @@ func main() {
 	v.authorize("erin_w1_k2", "k2", vault, "erin", 1, dl, "withdraw|"+rcpt+"|100ugnot")
 	v.authorize("k4_w0", "k4", vault, "sa:k4", 0, dl, "withdraw|"+rcpt+"|50ugnot")
 	write(filepath.Join(*root, "r/pqvault/fixtures_test.gno"), "pqvault", *chainID, keys, v.out)
+
+	// r/pqnotary fixtures.
+	notary := r("pqnotary")
+	n := newGen()
+	n.bind("erin_bind", "k1", "erin", dl)
+	n.register("k4_register", "k4", dl)
+	h1 := strings.Repeat("ab", 32)
+	h2 := strings.Repeat("cd", 32)
+	n.authorize("erin_a0", "k1", notary, "erin", 0, dl, "attest|"+h1+"|draft | v1 *final* <b>x</b> [l](https://e.x)")
+	n.authorize("erin_a1", "k1", notary, "erin", 1, dl, "attest|"+h2+"|")
+	n.authorize("k4_a0", "k4", notary, "sa:k4", 0, dl, "attest|"+h1+"|seen")
+	write(filepath.Join(*root, "r/pqnotary/fixtures_test.gno"), "pqnotary", *chainID, keys, n.out)
+
+	// r/pqboard fixtures.
+	board := r("pqboard")
+	b := newGen()
+	b.bind("erin_bind", "k1", "erin", dl)
+	b.register("k4_register", "k4", dl)
+	b.authorize("erin_p0", "k1", board, "erin", 0, dl, "post|# hi <script>x</script> **pq** | col")
+	b.authorize("erin_p1", "k1", board, "erin", 1, dl, "post|second")
+	b.authorize("k4_p0", "k4", board, "sa:k4", 0, dl, "post|from a standalone identity")
+	write(filepath.Join(*root, "r/pqboard/fixtures_test.gno"), "pqboard", *chainID, keys, b.out)
 }
 
 func write(path, pkg, chainID string, keys map[string]*key, fx map[string]fixture) {
@@ -280,6 +303,7 @@ func write(path, pkg, chainID string, keys map[string]*key, fx map[string]fixtur
 	fmt.Fprintf(&buf, "// SLH-DSA signatures made with github.com/cloudflare/circl/sign/slhdsa\n")
 	fmt.Fprintf(&buf, "// (deterministic keys and signing, context %q, chain ID %q).\n\n", context, chainID)
 	fmt.Fprintf(&buf, "package %s\n\n", pkg)
+	buf.WriteString(helpers)
 
 	fmt.Fprintf(&buf, "var fxKeys = map[string]fxKey{\n")
 	for _, name := range sortedKeys(keys) {
@@ -309,6 +333,66 @@ func write(path, pkg, chainID string, keys map[string]*key, fx map[string]fixtur
 	}
 	log.Printf("wrote %d fixtures to %s", len(fx), path)
 }
+
+// helpers is the fixture accessor code written into every fixture file.
+const helpers = `import (
+	"encoding/base64"
+	"testing"
+)
+
+type fxKey struct {
+	param string
+	pk    string // base64
+	id    string // standalone ID of this key
+}
+
+type fxSig struct {
+	key string // name in fxKeys
+	msg string // base64 of the signed pqid message
+	sig string // base64 SLH-DSA signature
+}
+
+func unb64(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		t.Fatalf("fixture is not base64: %v", err)
+	}
+	return b
+}
+
+func fx(t *testing.T, name string) fxSig {
+	t.Helper()
+	f, ok := fxSigs[name]
+	if !ok {
+		t.Fatalf("no fixture %q", name)
+	}
+	return f
+}
+
+// sigOf returns the signature of fixture name.
+func sigOf(t *testing.T, name string) []byte { return unb64(t, fx(t, name).sig) }
+
+// keyOf returns the parameter set and public key of key name.
+func keyOf(t *testing.T, name string) (string, []byte) {
+	t.Helper()
+	k, ok := fxKeys[name]
+	if !ok {
+		t.Fatalf("no key %q", name)
+	}
+	return k.param, unb64(t, k.pk)
+}
+
+// expectDigest checks that a digest helper returned exactly the message the
+// generator signed for fixture name.
+func expectDigest(t *testing.T, got string, name string) {
+	t.Helper()
+	if want := fx(t, name).msg; got != want {
+		t.Fatalf("digest for %s differs from the fixture message\n got: %s\nwant: %s", name, got, want)
+	}
+}
+
+`
 
 func sortedKeys(m map[string]*key) []string {
 	out := make([]string, 0, len(m))

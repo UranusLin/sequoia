@@ -5,6 +5,63 @@
 
 package pqid
 
+import (
+	"encoding/base64"
+	"testing"
+)
+
+type fxKey struct {
+	param string
+	pk    string // base64
+	id    string // standalone ID of this key
+}
+
+type fxSig struct {
+	key string // name in fxKeys
+	msg string // base64 of the signed pqid message
+	sig string // base64 SLH-DSA signature
+}
+
+func unb64(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		t.Fatalf("fixture is not base64: %v", err)
+	}
+	return b
+}
+
+func fx(t *testing.T, name string) fxSig {
+	t.Helper()
+	f, ok := fxSigs[name]
+	if !ok {
+		t.Fatalf("no fixture %q", name)
+	}
+	return f
+}
+
+// sigOf returns the signature of fixture name.
+func sigOf(t *testing.T, name string) []byte { return unb64(t, fx(t, name).sig) }
+
+// keyOf returns the parameter set and public key of key name.
+func keyOf(t *testing.T, name string) (string, []byte) {
+	t.Helper()
+	k, ok := fxKeys[name]
+	if !ok {
+		t.Fatalf("no key %q", name)
+	}
+	return k.param, unb64(t, k.pk)
+}
+
+// expectDigest checks that a digest helper returned exactly the message the
+// generator signed for fixture name.
+func expectDigest(t *testing.T, got string, name string) {
+	t.Helper()
+	if want := fx(t, name).msg; got != want {
+		t.Fatalf("digest for %s differs from the fixture message\n got: %s\nwant: %s", name, got, want)
+	}
+}
+
 var fxKeys = map[string]fxKey{
 	"k1": {param: "SLH-DSA-SHA2-128s", pk: "l6m4Pt29Nq6CsmKQDXsQ+YeX9+EQ78QDtg0TsQsoNQ0=", id: "pq1bf545a801416a7063fe9fef88dbc451cb25961c9"},
 	"k2": {param: "SLH-DSA-SHA2-128s", pk: "lOdOtJ3R5gNOJkx31IPJCaVXDEsJ264xMninaEaNxbo=", id: "pq15e4df9170c8158171e8eb7937407f721c02ce0fa"},

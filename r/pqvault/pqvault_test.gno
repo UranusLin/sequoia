@@ -3,26 +3,12 @@ package pqvault
 import (
 	"chain"
 	"chain/banker"
-	"encoding/base64"
 	"strings"
 	"testing"
 
 	"gno.land/p/nt/uassert/v0"
 	"gno.land/r/slhgno/pqid"
 )
-
-// Fixture types filled by fixtures_test.gno (tools/fixturegen).
-type fxKey struct {
-	param string
-	pk    string
-	id    string // standalone ID
-}
-
-type fxSig struct {
-	key string
-	msg string
-	sig string
-}
 
 // testutils.TestAddress(name); tools/fixturegen uses the same addresses.
 const (
@@ -34,24 +20,6 @@ const (
 
 	dl = int64(1000) // deadline of the fixtures
 )
-
-func unb64(t *testing.T, s string) []byte {
-	t.Helper()
-	b, err := base64.StdEncoding.DecodeString(s)
-	if err != nil {
-		t.Fatalf("fixture is not base64: %v", err)
-	}
-	return b
-}
-
-func sigOf(t *testing.T, name string) []byte {
-	t.Helper()
-	f, ok := fxSigs[name]
-	if !ok {
-		t.Fatalf("no fixture %q", name)
-	}
-	return unb64(t, f.sig)
-}
 
 func ugnot(addr address) int64 {
 	return banker.NewReadonlyBanker().GetCoins(addr).AmountOf("ugnot")
@@ -104,9 +72,7 @@ func TestVault(cur realm, t *testing.T) {
 	testing.SetOriginSend(nil)
 
 	// The digest helper returns what the generator signed for this realm.
-	if got, want := DigestWithdraw(e, recipient, 300, dl), fxSigs["erin_w0"].msg; got != want {
-		t.Fatalf("DigestWithdraw differs from the fixture message")
-	}
+	expectDigest(t, DigestWithdraw(e, recipient, 300, dl), "erin_w0")
 	w0 := sigOf(t, "erin_w0")
 
 	// The account key alone cannot withdraw: erin herself, without a valid
