@@ -401,8 +401,8 @@ export function Admin() {
             step 14).
           </Note>
           <Note label="Deploy">
-            <code>r/pqconfig</code>'s first admin is the source constant <code>FirstAdmin</code>, set before
-            deploying.
+            <code>r/pqconfig</code>'s first admin is set once by <code>Init</code>, which only the deploying
+            account may call. Every admin payload names the role, <code>config</code>.
             {isPreview
               ? ' The preview sets it to your identity.'
               : ' This plate is shown as code only on a chain.'}
@@ -448,7 +448,8 @@ export function Admin() {
 }
 
 func SetMessage(cur realm, msg string, deadline int64, sig []byte) {
-	key := admin.Authorize(auth(cur), setAction(msg), deadline, sig)
+	action := setAction(msg)                              // payload "admin|config|set-message|<msg>"
+	key := mustAdmin().Authorize(auth(cur), action, deadline, sig)
 	message = msg
 }`}</Code>
     </Plate>

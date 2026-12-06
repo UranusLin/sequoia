@@ -169,7 +169,7 @@ export class MockChain implements ChainClient {
     this.mustActive(id);
     this.balances.set(id, (this.balances.get(id) ?? 0) + amount);
   }
-  /** pqconfig's first admin is a source constant on chain; the preview sets it. */
+  /** On chain, pqconfig's first admin is set once by the deployer's Init; the preview sets it here. */
   previewSetAdmin(id: string) {
     this.admin = id;
     this.pendingAdmin = '';
@@ -272,14 +272,26 @@ export class MockChain implements ChainClient {
       }
       case `${r.pqconfig}.DigestSetMessage`:
         return q(
-          this.digestAuthorize(r.pqconfig, this.admin, int(args[1]), `admin|${setAction(str(args[0]))}`),
+          this.digestAuthorize(
+            r.pqconfig,
+            this.admin,
+            int(args[1]),
+            `admin|config|${setAction(str(args[0]))}`,
+          ),
         );
       case `${r.pqconfig}.DigestOfferAdmin`:
-        return q(this.digestAuthorize(r.pqconfig, this.admin, int(args[1]), `admin-offer|${str(args[0])}`));
+        return q(
+          this.digestAuthorize(r.pqconfig, this.admin, int(args[1]), `admin-offer|config|${str(args[0])}`),
+        );
       case `${r.pqconfig}.DigestAcceptAdmin`:
         if (!this.pendingAdmin) throw new ChainError('pqconfig: no pending offer');
         return q(
-          this.digestAuthorize(r.pqconfig, this.pendingAdmin, int(args[0]), `admin-accept|${this.admin}`),
+          this.digestAuthorize(
+            r.pqconfig,
+            this.pendingAdmin,
+            int(args[0]),
+            `admin-accept|config|${this.admin}`,
+          ),
         );
       case `${r.pqconfig}.Message`:
         return q(this.message);
@@ -392,20 +404,20 @@ export class MockChain implements ChainClient {
         }
         case `${r.pqconfig}.SetMessage`: {
           const [msg, dl, sig] = args;
-          this.authorize(r.pqconfig, this.admin, int(dl), `admin|${setAction(msg)}`, sig);
+          this.authorize(r.pqconfig, this.admin, int(dl), `admin|config|${setAction(msg)}`, sig);
           this.message = msg;
           break;
         }
         case `${r.pqconfig}.OfferAdmin`: {
           const [newId, dl, sig] = args;
-          this.authorize(r.pqconfig, this.admin, int(dl), `admin-offer|${newId}`, sig);
+          this.authorize(r.pqconfig, this.admin, int(dl), `admin-offer|config|${newId}`, sig);
           this.pendingAdmin = newId;
           break;
         }
         case `${r.pqconfig}.AcceptAdmin`: {
           const [dl, sig] = args;
           if (!this.pendingAdmin) throw new ChainError('pqconfig: no pending offer');
-          this.authorize(r.pqconfig, this.pendingAdmin, int(dl), `admin-accept|${this.admin}`, sig);
+          this.authorize(r.pqconfig, this.pendingAdmin, int(dl), `admin-accept|config|${this.admin}`, sig);
           this.admin = this.pendingAdmin;
           this.pendingAdmin = '';
           break;

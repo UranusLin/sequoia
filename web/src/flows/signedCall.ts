@@ -204,6 +204,6 @@ export function setMessageSpec(realms: Realms, adminId: string, msg: string, dea
     caller: realms.pqconfig,
     id: adminId,
     deadline,
-    payload: utf8(`admin|set-message|${msg}`),
+    payload: utf8(`admin|config|set-message|${msg}`), // pqadmin: admin|<role>|<action>; pqconfig.Role = "config"
   };
 }

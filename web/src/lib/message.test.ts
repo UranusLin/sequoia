@@ -71,6 +71,18 @@ describe('parseMessage', () => {
   });
 });
 
+describe('realm payloads in the fixtures', () => {
+  const payload = (n: keyof typeof fixtures.sigs) =>
+    new TextDecoder().decode(parseMessage(fromB64(fixtures.sigs[n].msg)).payload);
+  it('match the payloads the site expects (postSpec, proposeSpec, approveSpec, pqadmin role)', () => {
+    expect(payload('pqboard/k4_p0')).toMatch(/^post\|/);
+    expect(payload('pqvault/k4_w0')).toMatch(/^withdraw\|g1[0-9a-z]+\|\d+ugnot$/);
+    expect(payload('pqnotary/k4_a0')).toMatch(/^attest\|[0-9a-f]{64}\|/);
+    expect(payload('pqcouncil/k4_c0p0')).toMatch(/^(approve\|\d+\|\d+|propose\|\d+)\|/);
+    expect(payload('pqconfig/k4_accept0')).toMatch(/^admin-accept\|config\|/);
+  });
+});
+
 describe('ids', () => {
   it('derives the standalone ID the generator recorded', () => {
     for (const k of Object.values(fixtures.keys)) expect(standaloneId(k.param, fromB64(k.pk))).toBe(k.id);

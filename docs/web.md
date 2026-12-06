@@ -81,7 +81,7 @@ Preview only (no `VITE_GNO_RPC_URL`):
   `docs/e2e-gnodev.md` records for that call, not a measurement.
 - Preview-only conveniences, labelled in the page: crediting a vault deposit (Deposit needs `-send`
   coins, which a relayed call cannot carry), setting pqconfig's admin to the visitor's identity (on chain it
-  is the source constant `FirstAdmin`), advancing 10 blocks after a board cooldown, and creating the
+  is set once by the deployer's `Init`), advancing 10 blocks after a board cooldown, and creating the
   council and proposal directly.
 
 ## Where a tampered signature breaks
@@ -106,7 +106,8 @@ SHA-256 calls) runs on the main thread in a few milliseconds.
 
 ## Keeping in step with the realms
 
-The site follows pqid v3 (commit `9cdae7f`). If the message format, the context string or the ID derivation
+The site follows pqid v3 (commit `9cdae7f`), signed council proposals (`4452f1c`) and role-named pqadmin
+payloads (`9a7a42c`). If the message format, the context string or the ID derivation
 changes again, update `src/lib/message.ts` (parser and `PQID_CONTEXT`), `src/lib/ids.ts`, the encoder in
 `src/chain/mock.ts`, then run `pnpm fixtures` and `pnpm test`: the fixture tests fail until all of them agree
 with `tools/fixturegen`.
@@ -123,7 +124,7 @@ with `tools/fixturegen`.
   cannot create a council (`NewCouncil` is an account call), and its live propose and approve forms are not
   built this round. `Propose` is signed since commit `4452f1c` and counts as the proposer's approval; the
   preview follows that. The Admin plate is code only on a chain (`pqconfig` calls are not allowlisted, and
-  its admin is a deploy constant).
+  its first admin is set by the deployer's `Init`).
 - **Not built yet:** rotate and revoke in the UI; reading vault, notary and council state from Render pages
   on a chain (the preview reads them from MockChain); `txStatus` polling in the UI; 128f keys.
 - **Relayer responses** follow `docs/relayer.md` and are read in one file, `src/chain/relayer.ts`. A 422
