@@ -70,7 +70,7 @@ func newParams(name string, n, h, d, hp, a, k, lgw, m int) *params {
 	p.sigLen = (1 + k*(1+a) + h + d*p.wotsLen) * n
 	p.pkLen = 2 * n
 
-	if hp*d != h || p.mdLen+p.treeLen+p.leafLen > m || p.treeBits > 64 || n != 16 {
+	if hp*d != h || p.mdLen+p.treeLen+p.leafLen > m || p.treeBits > 64 || n != 16 || lgw > 8 {
 		panic("slhdsa: unsupported parameter set " + name)
 	}
 	return p

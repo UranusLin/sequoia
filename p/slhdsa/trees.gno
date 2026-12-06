@@ -1,13 +1,45 @@
 package slhdsa
 
+import "crypto/sha256"
+
 // chain is the WOTS+ chaining function (FIPS 205, Algorithm 5). It applies F
 // s times to the n-byte value x, starting at chain position i, in place.
 // ADRS must already hold the layer, tree, key pair and chain address.
+//
+// This is where nearly all verification time goes, so instead of calling
+// thash for every step it lays out the F input once and then, per step,
+// only rewrites the hash address bytes (ADRS.setHashAddress(j)) and the
+// running value inside the scratch buffer. The result is identical to
+//
+//	for j := i; j < i+s; j++ {
+//		adrs.setHashAddress(uint32(j))
+//		v.thash(adrs, x, nil, x)
+//	}
+//
+// which TestChainMatchesAlgorithm5 checks.
 func (v *verifier) chain(x []byte, i, s int, adrs *adrsC) {
-	for j := i; j < i+s; j++ {
-		adrs.setHashAddress(uint32(j))
-		v.thash(adrs, x, nil, x)
+	if s <= 0 {
+		return
 	}
+	n := v.p.n
+	buf := v.buf
+	// j < w <= 256 (newParams enforces lg_w <= 8), so toByte(j, 4) is
+	// 0x00 0x00 0x00 j: the three high bytes are set once here and only
+	// the last byte changes per step.
+	adrs.setHashAddress(0)
+	copy(buf[thashOffset:], adrs[:])
+	msgOff := thashOffset + len(adrs)
+	tmp := buf[msgOff : msgOff+n]
+	copy(tmp, x)
+	in := buf[:msgOff+n]
+	const hashAddrLow = thashOffset + 21 // ADRSc[21], low byte of the hash address
+	for j := i; j < i+s; j++ {
+		buf[hashAddrLow] = byte(j)
+		sum := sha256.Sum256(in)
+		copy(tmp, sum[:n])
+	}
+	copy(x, tmp)
+	adrs.setHashAddress(uint32(i + s - 1)) // leave ADRS as Algorithm 5 does
 }
 
 // wotsPkFromSig is wots_pkFromSig (FIPS 205, Algorithm 8). sig is the
@@ -69,17 +101,7 @@ func (v *verifier) xmssPkFromSig(idx uint32, sigXMSS, msg []byte, adrs *adrsC) {
 	// Lines 6-18.
 	adrs.setTypeAndClear(addrTree)
 	adrs.setTreeIndex(idx)
-	for k := 0; k < p.hp; k++ {
-		adrs.setTreeHeight(uint32(k + 1))
-		authK := auth[k*n : (k+1)*n]
-		if (idx>>uint(k))&1 == 0 {
-			adrs.setTreeIndex(adrs.getTreeIndex() / 2)
-			v.thash(adrs, v.node, authK, v.node)
-		} else {
-			adrs.setTreeIndex((adrs.getTreeIndex() - 1) / 2)
-			v.thash(adrs, authK, v.node, v.node)
-		}
-	}
+	v.climb(v.node, auth, p.hp, idx, adrs)
 }
 
 // htVerify is ht_verify (FIPS 205, Algorithm 13).
@@ -121,17 +143,7 @@ func (v *verifier) forsPkFromSig(sigFors, md []byte, adrs *adrsC) []byte {
 		v.thash(adrs, sk, nil, node)
 
 		// Lines 8-18: climb to the root of tree i.
-		for j := 0; j < a; j++ {
-			adrs.setTreeHeight(uint32(j + 1))
-			authJ := auth[j*n : (j+1)*n]
-			if (indices[i]>>uint(j))&1 == 0 {
-				adrs.setTreeIndex(adrs.getTreeIndex() / 2)
-				v.thash(adrs, node, authJ, node)
-			} else {
-				adrs.setTreeIndex((adrs.getTreeIndex() - 1) / 2)
-				v.thash(adrs, authJ, node, node)
-			}
-		}
+		v.climb(node, auth, a, uint32(indices[i]), adrs)
 	}
 
 	// Lines 21-24: compress the k roots with T_k.
@@ -142,6 +154,65 @@ func (v *verifier) forsPkFromSig(sigFors, md []byte, adrs *adrsC) []byte {
 	pk := make([]byte, n)
 	v.thash(&forspkADRS, roots, nil, pk)
 	return pk
+}
+
+// climb computes a Merkle root from a node and its authentication path. It
+// is the shared loop of xmss_pkFromSig (Algorithm 11, lines 8-18) and
+// fors_pkFromSig (Algorithm 17, lines 8-18):
+//
+//	for j := 0; j < height; j++ {
+//		ADRS.setTreeHeight(j + 1)
+//		if floor(idx / 2^j) is even {
+//			ADRS.setTreeIndex(ADRS.getTreeIndex() / 2)
+//			node = H(PK.seed, ADRS, node || auth[j])
+//		} else {
+//			ADRS.setTreeIndex((ADRS.getTreeIndex() - 1) / 2)
+//			node = H(PK.seed, ADRS, auth[j] || node)
+//		}
+//	}
+//
+// node (n bytes) is updated in place; adrs must already hold the type and
+// the tree index of the starting node, and ends as the loop leaves it. As
+// in chain, the address and the two H inputs are written straight into the
+// scratch buffer; TestClimbMatchesSpec compares it with the loop above.
+func (v *verifier) climb(node, auth []byte, height int, idx uint32, adrs *adrsC) {
+	n := v.p.n
+	buf := v.buf
+	copy(buf[thashOffset:], adrs[:])
+	msgOff := thashOffset + len(adrs)
+	left := buf[msgOff : msgOff+n]
+	right := buf[msgOff+n : msgOff+2*n]
+	in := buf[:msgOff+2*n]
+	const treeHeight = thashOffset + 14 // ADRSc[14:18]
+	const treeIndex = thashOffset + 18  // ADRSc[18:22]
+	ti := adrs.getTreeIndex()
+	for j := 0; j < height; j++ {
+		th := uint32(j + 1)
+		buf[treeHeight] = byte(th >> 24)
+		buf[treeHeight+1] = byte(th >> 16)
+		buf[treeHeight+2] = byte(th >> 8)
+		buf[treeHeight+3] = byte(th)
+		authJ := auth[j*n : (j+1)*n]
+		if (idx>>uint(j))&1 == 0 {
+			ti = ti / 2
+			copy(left, node)
+			copy(right, authJ)
+		} else {
+			ti = (ti - 1) / 2
+			copy(left, authJ)
+			copy(right, node)
+		}
+		buf[treeIndex] = byte(ti >> 24)
+		buf[treeIndex+1] = byte(ti >> 16)
+		buf[treeIndex+2] = byte(ti >> 8)
+		buf[treeIndex+3] = byte(ti)
+		sum := sha256.Sum256(in)
+		copy(node, sum[:n])
+	}
+	if height > 0 {
+		adrs.setTreeHeight(uint32(height))
+		adrs.setTreeIndex(ti)
+	}
 }
 
 // bytesEqual reports whether a and b hold the same bytes. Verification only
