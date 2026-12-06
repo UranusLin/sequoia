@@ -106,7 +106,7 @@ SHA-256 calls) runs on the main thread in a few milliseconds.
 - **`RpcChain` has not been run against a node.** This round did not start gnodev or gnoland (another agent
   was using the ports). It is tested against stubbed JSON-RPC and relayer responses that follow
   `relayer/server.go` and `relayer/queue.go` (`{txHash, height, gasUsed, broadcast, error, ugnotSpent}`;
-  HTTP 422 with `error` for a call that failed on chain). The qeval data format (`<realm>.<expr>`) and the
+  HTTP 422 with `error` for a call the realm refused), as documented in `docs/relayer.md`. The qeval data format (`<realm>.<expr>`) and the
   result format (`("…" string)`) follow `tools/pqsign`.
 - **The relayer's default allowlist** has `pqid.Register/Rotate/Revoke`, `pqboard.Post`,
   `pqnotary.Attest`, `pqvault.Withdraw` and `pqcouncil.Approve`. So against a chain, the Council plate
@@ -114,8 +114,12 @@ SHA-256 calls) runs on the main thread in a few milliseconds.
   is code only (`pqconfig` calls are not allowlisted; its admin is a deploy constant).
 - **Not built yet:** rotate and revoke in the UI; reading vault, notary and council state from Render pages
   on a chain (the preview reads them from MockChain); `txStatus` polling in the UI; 128f keys.
-- **Relayer responses** are read leniently (`txHash`/`hash`, `gasUsed`/`gas_used`) in one file,
-  `src/chain/relayer.ts`. `broadcast: false` (refused in simulation) is not yet shown separately.
+- **Relayer responses** follow `docs/relayer.md` and are read in one file, `src/chain/relayer.ts`. A 422
+  is shown with where it happened (refused in simulation, or failed in a block with the gas paid).
+  `txHash` is base64, as gnokey prints it; `txStatus` passes it to the RPC `tx` method unchanged.
+- **CORS:** the relayer's default `RELAYER_ALLOWED_ORIGINS` is `http://localhost:5173,http://localhost:3000`.
+  This site's dev server is on 5288 and `vite preview` on 5289, so add those origins to the relayer, or
+  run the site on an allowed origin.
 - **Key custody** is demo-grade: a passphrase-sealed record in IndexedDB (PBKDF2-SHA-256, 600,000 rounds,
   AES-256-GCM, public key and ID as additional data). The decrypted key stays in page memory while the tab
   is open.

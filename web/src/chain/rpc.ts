@@ -1,7 +1,7 @@
 // RpcChain: Gno RPC (JSON-RPC abci_query on vm/qrender and vm/qeval, status,
 // tx) for reads, and the relayer for writes. Nothing here signs or builds
 // messages; it only moves bytes.
-import { fromB64, fromUtf8, toB64, utf8 } from '../lib/bytes';
+import { fromB64, fromHex, fromUtf8, toB64, utf8 } from '../lib/bytes';
 import { RelayerClient } from './relayer';
 import { ChainError, type ChainClient, type RelayResult, type TxStatus } from './types';
 
@@ -75,14 +75,14 @@ export class RpcChain implements ChainClient {
 
   async txStatus(hash: string): Promise<TxStatus> {
     try {
-      const hex = hash.replace(/^0x/, '');
-      const bytes = new Uint8Array(hex.match(/../g)?.map((h) => parseInt(h, 16)) ?? []);
+      // The relayer reports txHash in base64, as gnokey prints it; accept hex too.
+      const b64 = /^(0x)?[0-9a-fA-F]{64}$/.test(hash) ? toB64(fromHex(hash)) : hash;
       const j = await this.rpc<{
         result?: {
           height: string;
           tx_result?: { ResponseBase?: { Error?: unknown; Log?: string }; GasUsed?: string };
         };
-      }>('tx', { hash: toB64(bytes) });
+      }>('tx', { hash: b64 });
       if (!j.result) return { state: 'pending' };
       const tr = j.result.tx_result;
       return {

@@ -56,4 +56,34 @@ describe('RpcChain (stubbed responses; not run against a node this round)', () =
     });
     expect(r).toEqual({ hash: 'AB12', height: 42, gasUsed: 54203429, preview: false });
   });
+
+  it('reports a 422 refusal with where it happened', async () => {
+    const f = (async () =>
+      new Response(
+        JSON.stringify({
+          gasUsed: 2962896,
+          broadcast: false,
+          error: 'pqboard: cooldown; pq1x may post again at height 15',
+        }),
+        {
+          status: 422,
+        },
+      )) as typeof fetch;
+    const c = new RpcChain('http://rpc', 'dev', 'http://relayer', f);
+    await expect(c.relay('r', 'Post', [])).rejects.toThrow(/cooldown.*refused in simulation/);
+  });
+
+  it('looks up a base64 txHash with the tx method', async () => {
+    const { f, calls } = stub(() => ({
+      result: { height: '9', tx_result: { GasUsed: '50973619', ResponseBase: {} } },
+    }));
+    const c = new RpcChain('http://rpc', 'dev', '', f);
+    expect(await c.txStatus('q83vEjRWeJA=')).toEqual({
+      state: 'committed',
+      height: 9,
+      gasUsed: 50973619,
+      error: undefined,
+    });
+    expect((calls[0].body as { params: { hash: string } }).params.hash).toBe('q83vEjRWeJA=');
+  });
 });

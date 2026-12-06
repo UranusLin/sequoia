@@ -41,7 +41,15 @@ export class RelayerClient {
     });
     const body = (await r.json().catch(() => ({}))) as Record<string, unknown>;
     if (!r.ok || body.error) {
-      throw new ChainError(String(body.error ?? body.message ?? `relayer: HTTP ${r.status}`));
+      const msg = String(body.error ?? body.message ?? `relayer: HTTP ${r.status}`);
+      // 422: the realm refused the call, in simulation (nothing paid) or in its block (gas paid).
+      const where =
+        r.status !== 422
+          ? ''
+          : body.broadcast
+            ? ` (failed in block ${String(body.height ?? '?')}; the relayer paid ${String(body.gasUsed ?? '?')} gas)`
+            : ' (refused in simulation; nothing was submitted)';
+      throw new ChainError(msg + where);
     }
     const pick = (...ks: string[]) => ks.map((k) => body[k]).find((v) => v !== undefined && v !== null);
     const gas = pick('gasUsed', 'gas_used', 'gas');
