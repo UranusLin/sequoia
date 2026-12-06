@@ -263,7 +263,7 @@ Playwright Chromium (headless, Apple Silicon), in the worker: one 128s signature
 five widths of `pnpm screenshots`. Node 26 on the same machine (earlier round): keygen 148 ms, sign 1.04 s,
 noble verify 2 ms. The trace (about 2,100 SHA-256 calls) runs on the main thread in a few milliseconds.
 
-One `pnpm e2e:live` run on a fresh `tools/dev-stack.sh` chain (2026-12-07, Gno v1.8.1), as the page showed
+One `pnpm e2e:live` run (its first four tests) on a fresh `tools/dev-stack.sh` chain (2026-12-07, Gno v1.8.1), as the page showed
 the relayer's response:
 
 | call | height | gas used | relayer paid (ugnot) |
