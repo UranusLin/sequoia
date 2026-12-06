@@ -63,8 +63,11 @@ reads the node directly.
 
 ## Configure
 
-`tools/dev-stack.sh` writes `web/.env.local`; for another chain copy `web/.env.example`. Variables are read at
-build time (`import.meta.env`).
+`tools/dev-stack.sh` writes `web/.env.local`; for another chain copy `web/.env.example` (or, after
+`tools/deploy.sh`, generate it from `deployments/<chain-id>.json`: [deploy.md](deploy.md#the-website)).
+Variables are read at build time (`import.meta.env`), and the same values build the page's
+Content-Security-Policy (below). `VITE_BASE=/` builds absolute asset paths for a host with an SPA
+fallback; the default `./` opens from any directory.
 
 | variable | meaning | default |
 |---|---|---|
@@ -147,8 +150,8 @@ Real in every mode:
 | plate | mode | what runs |
 |---|---|---|
 | masthead | live | one status line: chain ID, height (polled every 5 s), the relayer's remaining daily gas and ugnot budget from `/v1/health`; "node not answering", "relayer offline" or a chain-ID mismatch instead when that happens |
-| III Board | live | generate a key, `pqid.Register` and `pqboard.Post` through the relayer; the receipt shows the relayer's tx hash (base64, as gnokey prints it), height, the gas the node reported and what the relayer paid; the list is read back from `pqboard`'s `Render` and your post is marked |
-| IV Vault | live | the demo identity's balance read-only (the visitor does not hold its key, which is the point); "Fund my identity (testnet demo)" solves the funder's proof of work in the worker (progress shown) and asks the demo funder for one 1,000,000 ugnot `Deposit` to the visitor's own identity, once ever; then a signed `Withdraw` through the relayer. Without a funder URL the plate shows the gnokey `Deposit` command instead |
+| III Board | live | generate a key, `pqid.Register` (the relayer's proof of work first, with elapsed and expected time and a Cancel button; only then the bytes to sign, so the 40-block deadline covers signing and submitting only) and `pqboard.Post` through the relayer; the receipt shows the relayer's tx hash (base64, as gnokey prints it), height, the gas the node reported and what the relayer paid; the list is read back from `pqboard`'s `Render` and your post is marked |
+| IV Vault | live | the demo identity's balance read-only (the visitor does not hold its key, which is the point); "Fund my identity (testnet demo)" solves the funder's proof of work in the worker (progress, elapsed and expected time, Cancel) and asks the demo funder for one 1,000,000 ugnot `Deposit` to the visitor's own identity, once ever; then a signed `Withdraw` through the relayer. Without a funder URL the plate shows the gnokey `Deposit` command instead |
 | V Notary | live | a dropped or chosen file is hashed in the page with WebCrypto (the file is never uploaded; the e2e test checks no request carries its content); `Attest` through the relayer; "Look up this hash" reads `pqnotary`'s `hash/<hex>` page, with or without a key |
 | VI Council | read-only + walkthrough | the demo council's members, confirmation and proposals from `pqcouncil`'s `council/<n>` page; the 2-of-2 walkthrough (you and a second browser key) runs on an in-page simulator and is labelled "simulated in this page, not on the chain" |
 | VII Admin | read-only + walkthrough | `pqconfig.Admin()`, `Message()`, `Deployer()`; the `SetMessage` walkthrough runs on the simulator, labelled the same way |
@@ -229,8 +232,11 @@ serves it with `vite preview` on 127.0.0.1:5289 (refusing to start if the port i
 context and a fresh key registered through the relayer:
 
 Every test registers a fresh key through the relayer, so each one also checks that the registration's flow
-log shows the key being bound (the same base64 key as the key panel) and that the proof of work was solved
-(its time is recorded).
+log shows the key being bound (the same base64 key as the key panel), that the proof of work was solved
+(its time is recorded) and listed first. The board test also checks the order of the requests: the
+relayer's challenge before the `DigestRegister` query, that before the relay, and the signature's deadline
+40 or more blocks above a height read when the challenge was asked for (41 in the run below). Any
+Content-Security-Policy violation in any test's console fails the run.
 
 1. **Board**: generate, register, sign, post; the post appears marked as yours with the relayer's height; the
    realm's own Render page (queried by the test) has the row with the 13+6 abbreviation; the flow log shows
@@ -257,11 +263,16 @@ log shows the key being bound (the same base64 key as the key panel) and that th
 8. **Council and admin**: the live read-only views show the demo council and pqconfig's admin; both
    walkthroughs run to the end (council passed, message set) with "recorded, not measured" receipts, nothing
    is sent to the relayer, and the chain's `pqconfig.Message()` is unchanged.
+9. **Proof-of-work limits**: the relayer's challenge answer is rewritten to 255 bits: the page refuses at
+   once ("refuses anything outside 1-40 bits"); rewritten to 34 bits, the progress line shows elapsed and
+   expected time, Cancel stops it ("Proof of work cancelled. Nothing was signed or sent."), no Digest query
+   and no relay was made, and a normal registration then goes through on a fresh worker.
 
 `pnpm e2e:preview` needs no stack: it builds with `VITE_GNO_RPC_URL=` etc. in the environment (which wins over
 `web/.env.local`; the bundle then contains no RPC URL) into `web/dist-preview`, serves it on 127.0.0.1:5290 and
 runs `web/e2e/preview.test.mjs`: board, vault credit and withdraw, notary, council to passed, admin, all on the
-simulator, with no request beyond the page's origin.
+simulator, with no request beyond the page's origin, the CSP `<meta>` present with `connect-src 'self'`, no
+CSP violation, and the layout shift on load measured.
 
 `pnpm screenshots` (stack up) builds the live site, runs register, post, attest, fund my identity, withdraw and
 a live re-verify in Chromium at 1440, 390, 1024, 768 and 375 px, fails on horizontal overflow or an off-site
@@ -328,25 +339,39 @@ Render page changes, re-capture `src/chain/testdata/*.md` from the dev stack (th
 
 ## Deploying to a static host
 
-Not done; notes for whoever does it.
+Not deployed. Commands for Onyx and Vercel: [deploy.md](deploy.md#the-website). What the build does:
 
-- Build with the target's values in the environment (they are compiled in): `VITE_GNO_RPC_URL`,
-  `VITE_GNO_CHAIN_ID`, `VITE_RELAYER_URL`, the realm paths if the namespace is not `slhgno`, and optionally
-  `VITE_DEMO_IDENTITY` / `VITE_DEMO_COUNCIL`. `VITE_DEMO_FUNDER_URL` points at `relayer/cmd/funder`; set its
-  caps to what you are willing to give away. `pnpm build` output is relative-path static files.
-- **CORS**: the relayer and the funder allow no browser origin by default. Add the site's exact origin
-  (scheme, host, port; no trailing slash) to `RELAYER_ALLOWED_ORIGINS` and `FUNDER_ALLOWED_ORIGINS`, e.g.
-  `https://demo.example`; `*` is refused. The RPC endpoint must also allow the origin (gnodev sends `*`;
-  check your node or proxy).
-- The relayer should run with its default limits (or stricter) and `RELAYER_TRUST_PROXY=true` only behind
-  your own proxy; see `docs/relayer.md`.
-- The page makes no third-party requests (fonts are bundled), so a strict CSP works:
-  `default-src 'self'; connect-src 'self' <rpc origin> <relayer origin> <funder origin>; worker-src 'self' blob:`
-  (not tested on a host). `relayer/compose.yml` runs the relayer and the funder.
+- **Content-Security-Policy**, as a `<meta>` written into `index.html` at build time from the `VITE_*`
+  values (`web/build/csp.ts`), so any static host serves it and it cannot drift from the configuration:
+  `default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; font-src 'self'; img-src
+  'self' data:; connect-src 'self' <RPC origin> <relayer origin> <funder origin>; manifest-src 'self';
+  base-uri 'none'; form-action 'none'`. No `unsafe-inline`, `unsafe-eval` or `wasm-unsafe-eval`: the build
+  has no inline script or style element, React sets styles through the CSSOM, the signer and the proof of
+  work are plain JavaScript in a same-origin worker, and assets are never inlined as `data:` (Vite's default
+  inlined the small fonts, which the e2e run caught as violations; `assetsInlineLimit: 0`). The offline
+  preview's `connect-src` is `'self'` only. `img-src data:` is for the inline SVG favicon.
+- **`web/vercel.json`**: build with `VITE_BASE=/`, an SPA fallback to `index.html` (everything but
+  `assets/`), immutable caching of `assets/`, and the headers a `<meta>` cannot set: `frame-ancestors 'none'`,
+  `X-Content-Type-Options`, `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy`,
+  `Permissions-Policy`, HSTS. `vite preview` sends the same headers (read from `vercel.json`), so
+  `pnpm e2e:preview` and `pnpm e2e:live` run under the real policy; both fail on any CSP violation in the
+  console.
+- **No source maps** (`build.sourcemap: false`; no `.map` file and no `sourceMappingURL` in `dist/`). Nothing
+  secret is built in: only `VITE_*` values, which are public by design (endpoints, realm paths, a demo ID).
+- **CORS**: the relayer and the funder allow no browser origin by default. Add the site's exact origin to
+  `RELAYER_ALLOWED_ORIGINS` and `FUNDER_ALLOWED_ORIGINS`; `*` is refused. The RPC node must also allow the
+  origin (gnodev sends `*`; not checked for Onyx).
+
+Measured on the production build (`VITE_BASE=/`, Onyx-style values): JavaScript 431.7 KB (172.3 KB gzip)
+in one chunk, CSS 31.5 KB (7.1 KB gzip), the signing worker 23.0 KB; fonts self-hosted, 19 `woff2` files
+(and `woff` fallbacks), loaded from the page's own origin (the e2e runs check that no request leaves it);
+`dist/` 1.0 MB in all. Cumulative layout shift on load, measured by a `layout-shift` observer in
+`pnpm e2e:preview` (1280×900, after `document.fonts.ready`): 0.0048. No Lighthouse run.
 
 ## Known gaps
 
-- **Only the local stack was tested.** No public testnet, no static host, no TLS, no CSP in front.
+- **Only the local stack was tested.** No public testnet, no static host, no TLS. The CSP is enforced in
+  the e2e runs (as a `<meta>` plus `vite preview` sending `vercel.json`'s headers), not on Vercel.
 - **Error paths**: 422 ran against the real relayer (tampered signature, cooldown). 429, 413 and the
   unreachable cases were rendered in the browser with stubbed responses; 502 and 504 are unit tests only; a
   really killed relayer and node were checked once by hand.

@@ -54,7 +54,7 @@ All bodies are JSON. Errors are `{"error": "..."}` with the status codes below.
 | 428 | `Register` without a proof of work | `{error}` |
 | 413 | body over `RELAYER_MAX_BODY_BYTES` | `{error}` |
 | 429 | per-IP or global rate limit, daily budget spent, or queue full | `{error, retryAfterSeconds}` and a `Retry-After` header |
-| 502 | node error (could not sign, simulate or broadcast) | `{error}` |
+| 502 | node error: before broadcast (could not sign or simulate; nothing was sent, retry) or during broadcast (outcome unknown) | `{error}`, saying which |
 | 504 | no result within `RELAYER_REQUEST_TIMEOUT_SEC`; the call may still land | `{error}` |
 
 `txHash` is base64 of the transaction hash, as gnokey prints it. `ugnotSpent` is the relayer's balance
@@ -67,8 +67,8 @@ change for the call: the gas fee plus any storage deposit the realm's new state 
 → { "challenge": "<base64, 91 bytes>", "difficulty": 21, "expiresAt": 1765000000, "algorithm": "…" }
 ```
 
-Rate-limited like `/v1/relay` (one token from the same buckets). 400 for another action or a subject that
-is not canonical base64 of 32 bytes.
+Rate-limited like `/v1/relay` (the client's token first; a global token only for a well-formed request). 400
+for another action or a subject that is not canonical base64 of 32 bytes.
 
 ### `GET /v1/health`
 
@@ -143,7 +143,8 @@ Environment variables (see `relayer/.env.example`). Defaults suit a local gnodev
 | `RELAYER_ALLOW_128F` | `false` | |
 | `RELAYER_LISTEN` | `127.0.0.1:8090` | (`0.0.0.0:8090` in the Docker image) |
 | `RELAYER_ALLOWED_ORIGINS` | none | CORS: exact origins, comma-separated; `*` is refused. With none, no browser page may call the relayer. `tools/dev-stack.sh` lists the site's local origins; a deployment lists its site, e.g. `https://demo.example` |
-| `RELAYER_TRUST_PROXY` | `false` | take the client IP from the last `X-Forwarded-For` entry |
+| `RELAYER_TRUSTED_PROXIES` | none | addresses or CIDRs of your reverse proxies. Only when the TCP peer is one of them is `X-Forwarded-For` read (all its lines, from the right, skipping trusted hops; a malformed entry stops at the proxy). Empty: the client is the TCP peer. `RELAYER_TRUST_PROXY` is refused at start (replaced) |
+| `RELAYER_MAX_TRACKED_CLIENTS` | `50000` | clients (IPv4 addresses, IPv6 /64s) the rate limiter remembers; the least recently seen is forgotten when full |
 | `RELAYER_MAX_BODY_BYTES` | `65536` | |
 | `RELAYER_IP_PER_MIN`, `RELAYER_IP_BURST` | `6`, `3` | per-IP token bucket |
 | `RELAYER_GLOBAL_PER_MIN`, `RELAYER_GLOBAL_BURST` | `30`, `10` | global token bucket |
@@ -152,7 +153,7 @@ Environment variables (see `relayer/.env.example`). Defaults suit a local gnodev
 | `RELAYER_DAILY_GAS_REGISTER`, `RELAYER_DAILY_UGNOT_REGISTER` | `3000000000`, `90000000` | the share of the above that `Register` may use (30 %) |
 | `RELAYER_STATE_FILE` | `relayer-budget.json` (`/data/relayer-budget.json` in the image) | the day's budget counters, kept across restarts; `none` keeps them in memory |
 | `RELAYER_POW_BITS` | `21` | proof-of-work difficulty for `Register`, 1-40 |
-| `RELAYER_POW_TTL_SEC` | `120` | lifetime of a challenge |
+| `RELAYER_POW_TTL_SEC` | `600` | lifetime of a challenge: a slow phone's solve, then signing and submitting, must fit |
 | `RELAYER_POW_MAX_OUTSTANDING` | `100000` | bound of the used-challenge set; when full of live entries, proofs are refused until some expire |
 | `RELAYER_QUEUE_SIZE` | `8` | calls waiting behind the one being sent |
 | `RELAYER_REQUEST_TIMEOUT_SEC` | `120` | |
@@ -172,18 +173,32 @@ lose.
 
 In order, for each `POST /v1/relay`:
 
-1. **Rate limit**: one token from the client's bucket and one from the global bucket, before the body is
-   read. Every request counts, including ones refused later and `/v1/challenge`. At most once a minute,
-   per-IP entries whose bucket has refilled are dropped. CORS preflights are not counted.
+1. **Client rate limit**: one token from the client's own bucket, before the body is read. A client is an
+   IPv4 address, or an IPv6 /64 (one host usually holds a whole /64; per address it could take a fresh bucket
+   for every request). Every request counts, including ones refused later and `/v1/challenge`. The table of
+   clients is bounded (`RELAYER_MAX_TRACKED_CLIENTS`, least recently used forgotten first; idle full buckets
+   are also dropped once a minute): two million distinct /64s leave 50,000 entries and 9.5 MB of heap
+   (`TestRateLimitMemoryAtDefaultCap`; before, two million addresses held 216 MB). CORS preflights are not
+   counted.
 2. **Body size**: `Content-Length` over the cap → 413; bodies without one are cut at the cap. The
    largest valid call, a 128f `Rotate` with two 17,088-byte signatures, is about 46 KB, under the 64 KB default (tested).
 3. **Allowlist and argument checks** (400/403).
-3b. **Proof of work** for `Register` (428/403), before any budget is held or any node work is done.
+3a. **Global rate limit**: only now one token from the global bucket, so a refused, malformed or
+   off-allowlist request never spends it, and one client (or one /64) sending garbage cannot starve the
+   others (`TestGarbageFromOneSlash64DoesNotDrainGlobal`). A global refusal gives the client its token back.
+3b. **Proof of work** for `Register` (428/403), checked but not yet spent, before any budget is held or any
+   node work is done.
 4. **Daily budget**: the call reserves its gas cap and its worst-case ugnot (gas fee + deposit cap). If
    the reservations of queued calls plus today's spend would pass a limit, in total or in the call's
    class (`register`) → 429 until 00:00 UTC. After the call, the reservation is replaced by what was
    actually spent: gas used and balance change for a broadcast call, nothing for one refused in
-   simulation. A node error with unknown outcome is charged the full reservation. The counters are written
+   simulation or failing before broadcast (`gnochain.ErrNotBroadcast`: signing, the simulation RPC). A node
+   error during broadcast (unknown outcome) is charged the full reservation.
+4b. **The proof of work is spent** only now, once the budget is held. A `Register` refused for the budget or
+   a full queue keeps its solved challenge; one that reaches no block (refused in simulation, a node error
+   before broadcast, refused by the mempool) gets it back once, so the same solution may be sent once more
+   within its lifetime, never a third time (`TestSolvedChallengeBudgetThenRetry`,
+   `TestSolvedChallengeSurvivesQueueRefusal`, `TestNotBroadcastRefundsOnce`). The counters are written
    to `RELAYER_STATE_FILE` after every change (temporary file, then rename) and read back at start if they
    are today's; reservations still open when the process stopped count as spent.
 5. **Queue**: one worker signs, simulates, broadcasts and waits for the block, one call at a time, so
@@ -229,9 +244,10 @@ docker compose -f relayer/compose.yml up -d --build     # both, with relayer.env
 One multi-stage `Dockerfile`: `golang:1.27-alpine` builds both static binaries (`CGO_ENABLED=0`), each
 target runs one as `nonroot` on `gcr.io/distroless/static-debian12`, with its state file in `/data` (a
 volume owned by `nonroot`). `relayer/compose.yml` runs both with `read_only: true`, a named volume each,
-ports on 127.0.0.1 only, and an env file each (`relayer.env` from `.env.example`, `funder.env` from
-`funder.env.example`; never commit them). Put your own TLS proxy in front, set `*_TRUST_PROXY=true` only
-then, and list the site's exact origin in `RELAYER_ALLOWED_ORIGINS` and `FUNDER_ALLOWED_ORIGINS`.
+ports on 127.0.0.1 only (18090 and 18091 by default), a fixed network whose gateway is the one trusted
+proxy, and an env file each (`relayer.env` from `.env.example`, `funder.env` from `funder.env.example`;
+never commit them). Running it behind a reverse proxy that already serves other sites, and what the proxy
+must send: [deploy.md](deploy.md#relayer-and-funder-on-a-small-linux-server).
 
 **Not built with Docker in this round**: the Docker CLI is installed on the development machine but no
 daemon was running. Checked instead: `docker compose config` accepts `compose.yml` (with empty env files),
@@ -254,12 +270,17 @@ make SLH-DSA keys offline, for free, and ask the relayer to register them. So it
    current one, the expiry, the nonce, and that the token was not used before. The last two steps hold
    one lock, so a token passes at most once; used tokens are remembered until they expire (at most
    `RELAYER_POW_MAX_OUTSTANDING`; when that many live tokens are remembered, proofs are refused, 403,
-   until some expire).
+   until some expire). The token is checked before the budget is reserved and spent after (step 4b above).
+4. Clients refuse a challenge outside 1-40 bits (the most a service can be set to): `pqsign pow` and the
+   website both stop at once instead of hashing forever, and the website gives up when the challenge expires
+   and has a Cancel button.
 
 **Cost.** The website solves it in its worker: about 460,000 hashes a second in headless Chromium on an
 Apple Silicon laptop, so 2^21 takes 4.6 s on average and 3.2 s at the median; the time of one search is
 geometric, so some take much longer (measured in [web.md](web.md#measured-in-this-round)). `pqsign pow`
 (Go) takes well under a second. Operators tune `RELAYER_POW_BITS`: each bit doubles the expected work.
+The website solves the proof of work before it fetches the bytes to sign, so the signature's 40-block
+deadline does not have to cover the solve; the 10-minute challenge lifetime does.
 
 **What it does not do.** It raises the cost of each free registration; it does not stop a determined
 attacker. Someone with a few cores solves a challenge every fraction of a second, and registrations are
@@ -277,13 +298,23 @@ relayer never attaches coins. It replaces the Node script `tools/demo-funder/fun
 round, and is meant to be safe on a public testnet with a throwaway key:
 
 - **Once per identity, ever.** The identity is written to `FUNDER_STATE_FILE` as `pending` (temporary
-  file, fsync, rename) before the deposit is broadcast. A deposit refused in simulation or by the mempool
-  releases it; any other failure or an unknown outcome keeps it (`unknown`), and an entry still `pending`
-  at start becomes `unknown`. A crash can therefore cost an identity its deposit, never pay it twice.
+  file, fsync, rename) before the deposit is broadcast. A deposit that certainly did not happen (refused in
+  simulation or by the mempool, or a node error before broadcast such as a failed simulation RPC) releases
+  it, and its proof of work is good once more; an unknown outcome keeps it (`unknown`), and an entry still
+  `pending` at start becomes `unknown`. A crash can therefore cost an identity its deposit, never pay it
+  twice. A release counts against the day the reservation was made: one made before midnight UTC and
+  released after it does not lower the new day's count (`TestReleaseAcrossMidnight`).
+- **Reconcile.** `funder -reconcile` (no key, no endpoint; it refuses to run while a funder holds the state
+  file's lock) settles `unknown` entries older than `-min-age` (10 min) from the chain: failed in its block
+  → released; `pqvault.BalanceOf(id) > 0` → `funded`; balance 0 → kept, or released with `-release-empty`
+  (the identity may have withdrawn everything, so that risks paying it twice) (`TestReconcile`; run against
+  the local chain in [deploy.md](deploy.md)).
 - **Caps**: `FUNDER_MAX_TOTAL` identities ever (default 200) and `FUNDER_MAX_PER_DAY` per UTC day
   (default 50), both from the state file.
 - **Proof of work** bound to the identity (`POST /v1/challenge {"action": "fund", "subject": "pq1…"}`,
-  then `POST /v1/fund {"id", "pow"}`), the same scheme and default difficulty as the relayer's.
+  then `POST /v1/fund {"id", "pow"}`), the same scheme and default difficulty as the relayer's, spent only
+  after the caps are reserved: a request refused for a cap or a full queue keeps its solution
+  (`TestCapRefusalKeepsChallenge`).
 - The identity must be `pq1` + 64 hex digits and `pqid.Status` must say `active` (a `( string)` answer
   is read as empty, so refused). Per-IP and global rate limits (2 and 10 a minute by default), CORS for
   the listed origins only (none by default), one deposit at a time, its own key (`FUNDER_MNEMONIC` or a
@@ -301,10 +332,10 @@ caps are the real bound on what it gives away: identities are free to register.
 | `FUNDER_MAX_TOTAL`, `FUNDER_MAX_PER_DAY` | `200`, `50` | |
 | `FUNDER_STATE_FILE` | `funder-state.json` (`/data/funder-state.json` in the image) | required; the funder will not start without one |
 | `FUNDER_ALLOWED_ORIGINS` | none | exact origins; `*` is refused |
-| `FUNDER_POW_BITS`, `FUNDER_POW_TTL_SEC` | `21`, `120` | |
+| `FUNDER_POW_BITS`, `FUNDER_POW_TTL_SEC` | `21`, `600` | |
 | `FUNDER_IP_PER_MIN`, `FUNDER_IP_BURST`, `FUNDER_GLOBAL_PER_MIN`, `FUNDER_GLOBAL_BURST` | `2`, `2`, `10`, `5` | |
 | `FUNDER_GAS_FEE`, `FUNDER_GAS_WANTED`, `FUNDER_MAX_DEPOSIT`, `FUNDER_SIMULATE` | `1000000ugnot`, `30000000`, `1000000ugnot`, `true` | |
-| `FUNDER_LISTEN`, `FUNDER_TRUST_PROXY`, `FUNDER_QUEUE_SIZE`, `FUNDER_REQUEST_TIMEOUT_SEC` | `127.0.0.1:8091`, `false`, `4`, `90` | |
+| `FUNDER_LISTEN`, `FUNDER_TRUSTED_PROXIES`, `FUNDER_MAX_TRACKED_CLIENTS`, `FUNDER_QUEUE_SIZE`, `FUNDER_REQUEST_TIMEOUT_SEC` | `127.0.0.1:8091`, none, `50000`, `4`, `90` | as the relayer's |
 
 ## End-to-end run (gnodev)
 
@@ -357,10 +388,11 @@ three words) or the funder's key password appears in any log or in the saved `/v
   attacker with CPU and many IPs can still spend the register share of the daily budget each day; the
   other 70 % stays for the rest. There is no captcha, account age or fee; add one in front for anything
   beyond a demo.
-- **Shared IPs and IPv6.** Visitors behind one NAT share one bucket. The bucket is per address, not per
-  prefix, so one IPv6 host with a /64 has as many buckets as it likes; only the global limit and the
-  budget stop it. With `RELAYER_TRUST_PROXY=true` and no proxy
-  in front, a client can pick its own IP: enable it only behind a proxy you run.
+- **Shared IPs and IPv6.** Visitors behind one NAT, or in one IPv6 /64, share one bucket. A client with
+  many /64s (or many IPv4 addresses) still gets a bucket per prefix: the global limit and the budget bound
+  it, and the bounded table means it can only make the limiter forget the least recently seen clients,
+  which gives them back their burst. `X-Forwarded-For` is read only from `RELAYER_TRUSTED_PROXIES`; a proxy
+  must set it to the address it saw, not append to one the client sent.
 - **Simulated failures** cost the relayer nothing on chain but cost the node an SLH-DSA verification each.
   Only rate limits bound them. With simulation off, each bad signature costs one full fee (step 8).
 - **Simulation is not a guarantee.** State can change between simulation and the block (another call

@@ -4,3 +4,4 @@ dist
 test-results
 dist-live
 dist-preview
+*.local
