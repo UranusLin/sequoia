@@ -515,8 +515,9 @@ Four independent reviews have read the code. Details and the test for each chang
 - **Admin offers expire** after 28,800 blocks and die with a rotation or revocation of the offering admin;
   the admin must offer again.
 - **Static Render gas text**: the pqid Render page quotes measured figures; they are not live.
-- **Untested on a public network.** Interrealm behaviour was checked with `gno test`, gnodev and a plain
-  local gnoland node (v1.8.1), not a live testnet.
+- **Little time on a public network.** Deployed to Onyx on 2026-12-07; there, only the smoke test (register
+  and post through the relayer) and the site's board, notary and vault flows have been run. Rotate, revoke,
+  the council and the admin handover were exercised with `gno test`, gnodev and a local gnoland node only.
 - **Size.** `r/pqcouncil` is 414 lines of non-test code including Render, more than the other example
   realms (136-297).
 

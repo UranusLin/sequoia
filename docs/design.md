@@ -321,7 +321,7 @@ See the README's "Limits and open risks". In short: no audit; sybil identities a
 (and, through the relayer, by proof of work and its register budget); lost or revoked keys strand funds
 and admin roles for good, and can leave a council unable to pass anything; nonces within one realm are
 sequential; a node that lies consistently can still get a signature for a wrong nonce, bounded by the
-deadline; nothing has been tested on a public network.
+deadline; on a public network (Onyx) only registration, the board, the notary and the vault have been run.
 
 ## Review history
 

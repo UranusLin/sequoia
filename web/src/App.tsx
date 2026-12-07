@@ -66,7 +66,7 @@ export function App() {
       </main>
       <footer className="colophon">
         <p>
-          Sequoia · a Gno.land hackathon entry · not audited · not deployed to a public network. Set in
+          Sequoia · a Gno.land hackathon entry · not audited · testnet only (Onyx). Set in
           Gloock, Schibsted Grotesk and Martian Mono, served from this site.
         </p>
       </footer>

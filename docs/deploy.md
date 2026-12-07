@@ -1,6 +1,7 @@
 # Deploying Sequoia
 
-**Nothing has been deployed to a public network.** Everything below was run against local plain `gnoland`
+**Deployed to Onyx on 2026-12-07** (record: `deployments/onyx-1.json`; cost about 31 GNOT). The measurements
+below were made before that, against local plain `gnoland`
 nodes (Gno v1.8.1, the tree in `~/.gno/src`): one with the default policy and one whose genesis parks new
 packages for an approver, as the public testnet does. The Onyx figures are estimates computed from those runs.
 
