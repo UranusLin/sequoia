@@ -10,11 +10,7 @@ import type { Signer } from '../flows/signedCall';
 import { makeSigner, type Ident } from '../flows/signers';
 import { client } from '../chain';
 import { config } from '../chain/config';
-import { goString } from '../lib/message';
-import { evalString } from '../chain/types';
-
-/** The registry's status of one identity: unknown until read (an unlocked or imported key). */
-type RegStatus = { id: string; status: 'unknown' | 'none' | 'active' };
+import { readRegistryStatus, registryView, type RegStatus } from './regStatus';
 
 type Ctx = {
   ident: Ident | null;
@@ -22,6 +18,15 @@ type Ctx = {
   registered: boolean;
   /** The current key's registry status has been read (or is known: a key generated here). */
   statusKnown: boolean;
+  /** Why reading the current key's registry status failed (null: it did not). */
+  statusError: string | null;
+  /** Reads the current key's registry status again (after a failed read). */
+  retryStatus: () => void;
+  /**
+   * Reads `id`'s registry status again without hiding what is shown meanwhile, if it is still the current
+   * key: after a Register that failed, which may have been refused because the identity already exists.
+   */
+  recheckStatus: (id: string) => void;
   /** Marks `id` registered, if it is still the current key (a Register can outlive the key it was for). */
   markRegistered: (id: string) => void;
   generating: boolean;
@@ -48,9 +53,25 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
     setIdent(next);
     setReg(next ? { id: next.id, status } : null);
   }, []);
-  const settle = useCallback((id: string, status: RegStatus['status']) => {
-    if (current.current === id) setReg({ id, status });
+  const settle = useCallback((id: string, status: RegStatus['status'], error?: string) => {
+    if (current.current === id) setReg({ id, status, error });
   }, []);
+  /**
+   * Reads pqid.Status(id). A read that fails or times out is 'failed', never 'none'. A quiet read keeps
+   * what is shown until it answers, and keeps it if it fails.
+   */
+  const read = useCallback(
+    (id: string, quiet: boolean) => {
+      if (!quiet) settle(id, 'unknown');
+      readRegistryStatus(client, config.realms.pqid, id).then(
+        (st) => settle(id, st),
+        (e: Error) => {
+          if (!quiet) settle(id, 'failed', e.message);
+        },
+      );
+    },
+    [settle],
+  );
 
   const generate = useCallback(async () => {
     setGenerating(true);
@@ -71,16 +92,16 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
       const pk = fromB64(rec.pk);
       const id = standaloneId(rec.param, pk);
       adopt({ pk, sk, id }, 'unknown');
-      // An unlocked or imported key may already be registered. If the read fails, the status counts as
-      // read: Register's own check before signing refuses an identity that exists.
-      client
-        .eval(config.realms.pqid, `Status(${goString(id)})`)
-        .then((r) => settle(id, evalString(r) === 'active' ? 'active' : 'none'))
-        .catch(() => settle(id, 'none'));
+      // An unlocked or imported key may already be registered.
+      read(id, false);
     },
-    [adopt, settle],
+    [adopt, read],
   );
 
+  const retryStatus = useCallback(() => {
+    if (current.current) read(current.current, false);
+  }, [read]);
+  const recheckStatus = useCallback((id: string) => read(id, true), [read]);
   const markRegistered = useCallback((id: string) => settle(id, 'active'), [settle]);
 
   const seal = useCallback(
@@ -95,8 +116,7 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
 
   const forget = useCallback(() => adopt(null, 'none'), [adopt]);
 
-  const registered = !!ident && reg?.id === ident.id && reg.status === 'active';
-  const statusKnown = !!ident && reg?.id === ident.id && reg.status !== 'unknown';
+  const { registered, statusKnown, statusError } = registryView(reg, ident?.id ?? null);
 
   const signer = useMemo(() => (ident ? makeSigner(ident, setLastSignMs) : null), [ident]);
 
@@ -105,6 +125,9 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
       ident,
       registered,
       statusKnown,
+      statusError,
+      retryStatus,
+      recheckStatus,
       markRegistered,
       generating,
       generate,
@@ -118,6 +141,9 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
       ident,
       registered,
       statusKnown,
+      statusError,
+      retryStatus,
+      recheckStatus,
       markRegistered,
       generating,
       generate,

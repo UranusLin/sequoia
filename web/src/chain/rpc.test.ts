@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fromB64, fromUtf8, toB64, utf8 } from '../lib/bytes';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -156,6 +156,30 @@ describe('RpcChain (stubbed responses in the shapes captured from gnodev and rel
       throw new TypeError('Failed to fetch');
     }) as typeof fetch);
     await expect(c.height()).rejects.toBeInstanceOf(NodeDownError);
+  });
+
+  it('a node that never answers is a NodeDownError after the timeout, and the request is aborted', async () => {
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined;
+      // A fetch that ignores its signal and never settles: the timeout must not depend on it.
+      const f = ((_url: string, init?: RequestInit) => {
+        signal = init?.signal ?? undefined;
+        return new Promise<Response>(() => {});
+      }) as typeof fetch;
+      const c = new RpcChain('http://rpc', 'dev', '', f, 5000);
+      const p = c.eval('gno.land/r/slhgno/pqid', 'Status("pq1x")');
+      const caught = p.catch((e: Error) => e);
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const e = await caught;
+      expect(e).toBeInstanceOf(NodeDownError);
+      expect((e as Error).message).toMatch(/did not answer within 5 s \(abci_query\)/);
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('a qeval panic surfaces Error.value (response captured from gnodev v1.8.1)', async () => {

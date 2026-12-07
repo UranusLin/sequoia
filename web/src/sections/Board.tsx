@@ -3,7 +3,7 @@ import { client, isPreview } from '../chain';
 import { config } from '../chain/config';
 import { RECORDED_GAS, type MockChain } from '../chain/mock';
 import { checkPostCooldown, deadlineFromNow, postSpec, registerSpec } from '../flows/signedCall';
-import { advance, callBusy, startRun, type QuickRun, type QuickView } from '../flows/quickRun';
+import { advance, callBusy, runNote, startRun, type QuickRun, type QuickView } from '../flows/quickRun';
 import { useIdentity } from '../state/identity';
 import { useSignedCall } from '../state/useCall';
 import { KeyPanel } from '../components/KeyPanel';
@@ -31,8 +31,18 @@ const gno = `func Post(cur realm, id string, text string, deadline int64, sig []
 func PostMessage(n int) string { ... pqid.AuthorizedMessage(selfPath, p.id, p.epoch, p.nonce, p.deadline, "post|"+p.text) }`;
 
 export function Board() {
-  const { ident, registered, statusKnown, markRegistered, signer, lastSignMs, generate, generating } =
-    useIdentity();
+  const {
+    ident,
+    registered,
+    statusKnown,
+    statusError,
+    markRegistered,
+    recheckStatus,
+    signer,
+    lastSignMs,
+    generate,
+    generating,
+  } = useIdentity();
   const reg = useSignedCall();
   const post = useSignedCall();
   const [text, setText] = useState('First post from a key with no account.');
@@ -59,20 +69,27 @@ export function Board() {
     const r = await reg.run(
       async () => registerSpec(config.realms, ident.pk, await deadlineFromNow(client)),
       signer,
-      { powSubject: toB64(ident.pk) },
+      { powSubject: toB64(ident.pk), owner: id },
     );
     // Only for the key it registered: the visitor may have replaced it meanwhile.
     if (r) markRegistered(id);
+    // Refused, perhaps because the identity exists already (a status read earlier was wrong or stale):
+    // read the registry again, and show the key registered if it says so.
+    else recheckStatus(id);
   }
 
   async function send() {
     if (!ident || !signer) return;
     const id = ident.id;
-    const r = await post.run(async () => {
-      // A post inside the cooldown is refused here, before signing.
-      await checkPostCooldown(client, config.realms, id);
-      return postSpec(config.realms, id, text, await deadlineFromNow(client));
-    }, signer);
+    const r = await post.run(
+      async () => {
+        // A post inside the cooldown is refused here, before signing.
+        await checkPostCooldown(client, config.realms, id);
+        return postSpec(config.realms, id, text, await deadlineFromNow(client));
+      },
+      signer,
+      { owner: id },
+    );
     if (r) {
       await load();
       window.dispatchEvent(new Event('sequoia:board-changed'));
@@ -92,9 +109,12 @@ export function Board() {
     id: ident?.id ?? null,
     generating,
     statusKnown,
+    statusFailed: !!statusError,
     registered,
     regStep: reg.state.step,
+    regFor: reg.state.owner ?? null,
     postStep: post.state.step,
+    postFor: post.state.owner ?? null,
   };
   function quickRun() {
     // A ref, not state: a double click must not start two runs.
@@ -129,14 +149,19 @@ export function Board() {
   }, []);
   useEffect(() => {
     if (run) void Promise.resolve().then(() => latest.current.step());
-  }, [run, view.id, generating, statusKnown, registered, view.regStep, view.postStep]);
-  const autoNote = !run
-    ? ''
-    : run.stage === 'key'
-      ? 'Step 1 of 3: generating a key in a worker…'
-      : run.stage === 'register'
-        ? 'Step 2 of 3: registering the key. The log below shows each part.'
-        : 'Step 3 of 3: checking the board cooldown, then signing the post…';
+  }, [
+    run,
+    view.id,
+    generating,
+    statusKnown,
+    view.statusFailed,
+    registered,
+    view.regStep,
+    view.regFor,
+    view.postStep,
+    view.postFor,
+  ]);
+  const autoNote = run ? runNote(run, view) : '';
 
   const res = post.state.result;
   const trace = useMemo(
@@ -209,8 +234,10 @@ export function Board() {
           type="button"
           className="btn btn-primary"
           data-testid="quickrun"
+          // aria-disabled, not disabled: a disabled button would drop keyboard focus to the page.
+          // quickRun() itself ignores a click while a run is under way.
           onClick={quickRun}
-          disabled={!!run}
+          aria-disabled={run ? true : undefined}
         >
           {run ? 'Running…' : registered ? 'Post again' : 'Do all three for me'}
         </button>

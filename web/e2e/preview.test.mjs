@@ -99,7 +99,10 @@ async function still(page) {
     await page.waitForTimeout(150);
   }
 }
-const relays = (page) => page.evaluate(() => window.sequoiaPreviewRelays());
+// The test hooks exist only in this build (VITE_E2E_HOOKS=1, set by scripts/e2e-preview.mjs).
+const relays = (page) => page.evaluate(() => window.sequoiaTest.relays());
+const hook = (page, name, ...args) => page.evaluate(([n, a]) => window.sequoiaTest[n](...a), [name, args]);
+const keyId = async (page) => (await page.locator('.keypanel .specimen dd').first().textContent()).trim();
 const runButton = (page) => page.locator('[data-testid=quickrun]');
 const registerSigning = (page) =>
   page.locator('.keypanel .flow li.flow-active', { hasText: 'Sign with SLH-DSA' }).waitFor({ timeout: SIGN });
@@ -152,7 +155,14 @@ test('offline preview: forgetting the key mid-run stops the run; a new key is no
   const page = await ctx.newPage();
   page.on('pageerror', (e) => console.error('page error:', e.message));
   await page.goto(BASE, { waitUntil: 'networkidle' });
-  await runButton(page).click();
+  // Started from the keyboard: while it runs, the button stays focused and says it is unavailable.
+  await runButton(page).focus();
+  await page.keyboard.press('Enter');
+  await runButton(page).filter({ hasText: 'Running…' }).waitFor();
+  assert.equal(await runButton(page).getAttribute('aria-disabled'), 'true');
+  assert.equal(await runButton(page).getAttribute('disabled'), null);
+  assert.ok(await runButton(page).evaluate((b) => document.activeElement === b), 'focus stays on the button');
+  await page.keyboard.press('Enter'); // ignored: one run at a time
   await registerSigning(page);
   await page.locator('details.custody summary').click();
   await page.getByRole('button', { name: 'Forget key in memory' }).click();
@@ -191,6 +201,102 @@ test('offline preview: generating a new key mid-run stops the run; nothing is po
   await ctx.close();
 });
 
+test("offline preview: a run on a new key does not adopt the old key's Register still in flight", async () => {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => console.error('page error:', e.message));
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  // Key A's Register is held at the relay, as a slow block would hold it.
+  await hook(page, 'holdRelay', 'Register');
+  await runButton(page).click();
+  await page.locator('.keypanel .flow li.flow-active', { hasText: 'Submit' }).waitFor({ timeout: SIGN });
+  const a = await keyId(page);
+  // A new key, without waiting for A's receipt (the run on A stops), then a run on it at once.
+  await page.getByRole('button', { name: 'Generate a new key' }).click();
+  await page.locator('.keypanel .specimen dd').first().filter({ hasNotText: a }).waitFor({ timeout: SIGN });
+  const b = await keyId(page);
+  await runButton(page).filter({ hasText: 'Do all three for me' }).waitFor({ timeout: SIGN });
+  await runButton(page).click();
+  await page
+    .locator('.quickrun', { hasText: 'waiting for the Register still running for another key' })
+    .waitFor();
+  assert.deepEqual(await relays(page), [], "A's Register is still held");
+  await hook(page, 'releaseRelays');
+  // A's Register lands (and marks nothing); B's own is then started, and B posts once.
+  await page
+    .locator('.posts li.post-mine', { hasText: 'First post from a key with no account.' })
+    .waitFor({ timeout: SIGN });
+  assert.equal(await keyId(page), b);
+  assert.equal(await page.locator('.keypanel .ok').textContent(), 'registered');
+  await runButton(page).filter({ hasText: 'Post again' }).waitFor();
+  assert.deepEqual(await relays(page), ['Register', 'Register', 'Post']);
+  assert.equal(await page.locator('.posts li').count(), 1);
+  await ctx.close();
+});
+
+test('offline preview: a registry read that fails is shown as such, with a retry; a refused Register marks the key', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => console.error('page error:', e.message));
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  const PASS = 'correct horse battery';
+  const status = page.locator('.keypanel .specimen div', { hasText: 'status' }).locator('dd');
+  // Key A, registered, saved in this browser; then another key in its place.
+  await page.getByRole('button', { name: /^Generate a key/ }).click();
+  await page.getByRole('button', { name: /Register it \(preview\)/ }).click();
+  await page.locator('.keypanel .ok').waitFor({ timeout: SIGN });
+  const a = await keyId(page);
+  await page.locator('details.custody summary').click();
+  await page.locator('details.custody input[type=password]').fill(PASS);
+  await page.getByRole('button', { name: 'Save in this browser' }).click();
+  await page.locator('.saved li').first().waitFor();
+  const unlockA = async () => {
+    await page.getByRole('button', { name: 'Generate a new key' }).click();
+    await page.locator('.keypanel .specimen dd').first().filter({ hasNotText: a }).waitFor({ timeout: SIGN });
+    await page
+      .locator('.saved li', { hasText: a.slice(0, 18) })
+      .getByRole('button', { name: 'unlock' })
+      .click();
+    await page.locator('details.custody input[type=password]').fill(PASS);
+    await page.getByRole('button', { name: 'Unlock', exact: true }).click();
+    await page.locator('.keypanel .specimen dd').first().filter({ hasText: a }).waitFor({ timeout: SIGN });
+  };
+
+  // The Status read after unlocking fails: not "not registered yet", but a failed read and a retry.
+  await hook(page, 'failEval', 'Status');
+  await unlockA();
+  await page.locator('[data-testid=status-failed]').waitFor({ timeout: SIGN });
+  assert.doesNotMatch(await status.textContent(), /not registered yet/);
+  assert.match(await status.textContent(), /could not read the registry/);
+  assert.ok(await page.getByRole('button', { name: /Register it \(preview\)/ }).isDisabled());
+  assert.match(await page.locator('[data-testid=register-waits]').textContent(), /waits for the registry/);
+  // A quick run now stops and says why; nothing is sent.
+  await runButton(page).click();
+  await page.locator('.quickrun', { hasText: 'could not read the registry' }).waitFor();
+  assert.deepEqual(await relays(page), ['Register']);
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await page.locator('.keypanel .ok').waitFor({ timeout: SIGN });
+
+  // A stale read says "none" for a registered key: Register is refused before signing, and the page reads
+  // the registry again and shows the key registered.
+  await hook(page, 'failEval', 'Status', '("none" string)');
+  await unlockA();
+  await status.filter({ hasText: 'not registered yet' }).waitFor({ timeout: SIGN });
+  await page.getByRole('button', { name: /Register it \(preview\)/ }).click();
+  // Refused before signing: by the realm's Digest helper (already exists) or the cross-check (Status says active).
+  await page
+    .locator('.keypanel .flow .flow-error', { hasText: /already exists|Status says "active"/ })
+    .waitFor({ timeout: SIGN });
+  assert.equal(
+    await page.locator('.keypanel .flow', { hasText: 's in this browser' }).count(),
+    0,
+    'nothing signed',
+  );
+  await page.locator('.keypanel .ok').waitFor({ timeout: SIGN });
+  assert.deepEqual(await relays(page), ['Register'], 'no second Register was sent');
+  await ctx.close();
+});
+
 for (const width of [390, 1280]) {
   test(`offline preview: the plate index at ${width} px marks and lands the plate jumped to`, async () => {
     const ctx = await browser.newContext({ viewport: { width, height: 844 } });
@@ -199,6 +305,13 @@ for (const width of [390, 1280]) {
     await page.goto(BASE, { waitUntil: 'networkidle' });
     const nav = (id) => page.locator(`nav.plates a[href="#${id}"]`);
     const topOf = (id) => page.evaluate((i) => document.getElementById(i).getBoundingClientRect().top, id);
+    /** A plate above (Method) grows by px. */
+    const grow = (px) =>
+      page.evaluate((h) => {
+        const d = document.createElement('div');
+        d.style.height = `${h}px`;
+        document.getElementById('how').append(d);
+      }, px);
     // Anything in the page scrolled into view (a plate, a focused field) lands below the sticky bar.
     const [margins, bar] = await page.evaluate(() => [
       ['#board', '#main', '#board textarea', '#notary button'].map((q) =>
@@ -225,27 +338,73 @@ for (const width of [390, 1280]) {
     await page.waitForTimeout(500);
     const notary = await topOf('notary');
     assert.ok(Math.abs(notary - 51) <= 4, `notary plate held at ${notary}px`);
+    // A change above 600 ms after the click, with scroll anchoring on: the browser's anchoring scrolls the
+    // window, which is not the reader. The hold is still there 1500 ms after the click: with anchoring off,
+    // a second change is undone.
+    // The first change leaves the page's height as it was (a plate above grows as much as one below
+    // shrinks), so only the browser's anchoring scrolls: no resize for the page to answer.
+    await page.evaluate(() => {
+      const d = document.createElement('div');
+      d.id = 'shrinks';
+      d.style.height = '200px';
+      document.getElementById('limits').append(d);
+    });
+    await nav('council').click();
+    const clicked = Date.now();
+    await still(page);
+    // After the page's own scrolling has ended (and its 200 ms of quiet, which earlier code relied on).
+    await page.waitForTimeout(Math.max(300, 600 - (Date.now() - clicked)));
+    const y0 = await page.evaluate(() => scrollY);
+    await page.evaluate(() => {
+      const d = document.createElement('div');
+      d.style.height = '200px';
+      document.getElementById('how').append(d);
+      document.getElementById('shrinks').remove();
+    });
+    await page.waitForTimeout(100);
+    assert.equal(await page.evaluate(() => scrollY), y0 + 200, 'the browser anchored the scroll position');
+    await page.waitForTimeout(Math.max(0, 1500 - (Date.now() - clicked)));
+    await page.evaluate(
+      () => (document.documentElement.style.overflowAnchor = document.body.style.overflowAnchor = 'none'),
+    );
+    await grow(200);
+    await still(page);
+    await page.waitForTimeout(300);
+    const council = await topOf('council');
+    assert.ok(Math.abs(council - 51) <= 4, `council plate still held 1500 ms after the click (${council}px)`);
+    await page.evaluate(
+      () => (document.documentElement.style.overflowAnchor = document.body.style.overflowAnchor = ''),
+    );
     // A short plate near the end, which cannot reach the marking line: still the one marked.
     await nav('use').click();
     await page.waitForTimeout(2000);
     assert.equal(await nav('use').getAttribute('aria-current'), 'location');
-    // Moving focus elsewhere ends the hold: a later change in height does not pull the page back.
-    await nav('verify').click();
-    await page.waitForTimeout(300);
-    await page.evaluate(() => document.querySelector('#board .board-head button').focus());
-    await still(page);
-    await page.evaluate(() => {
-      const d = document.createElement('div');
-      d.style.height = '300px';
-      document.getElementById('how').append(d);
-    });
-    await page.waitForTimeout(1200);
-    const verify = await topOf('verify');
-    assert.ok(Math.abs(verify - 51) > 20, `pulled back to the verify plate (${verify}px)`);
-    const btn = await page.evaluate(() =>
-      document.querySelector('#board .board-head button').getBoundingClientRect(),
+    // Moving focus elsewhere ends the hold. Scroll anchoring off here, so that a change above the plate
+    // moves it unless the hold puts it back.
+    await page.evaluate(
+      () => (document.documentElement.style.overflowAnchor = document.body.style.overflowAnchor = 'none'),
     );
-    assert.ok(btn.top >= 0 && btn.bottom <= 844, `focused button in view (${btn.top}px)`);
+    // Held: the change is undone.
+    await nav('verify').click();
+    await still(page);
+    await grow(300);
+    await still(page);
+    await page.waitForTimeout(300);
+    const held = await topOf('verify');
+    assert.ok(Math.abs(held - 51) <= 4, `verify plate held at ${held}px`);
+    // Focus moved elsewhere (without scrolling): the same change is no longer undone.
+    await nav('verify').click();
+    await still(page);
+    await page.evaluate(() =>
+      document.querySelector('#board .board-head button').focus({ preventScroll: true }),
+    );
+    await grow(300);
+    await page.waitForTimeout(1200);
+    const released = await topOf('verify');
+    assert.ok(Math.abs(released - 351) <= 4, `verify plate left where the change put it (${released}px)`);
+    await page.evaluate(
+      () => (document.documentElement.style.overflowAnchor = document.body.style.overflowAnchor = ''),
+    );
     // Focus on a link in the sticky index itself does not move the page.
     const at = await page.evaluate(() => window.scrollY);
     await page.evaluate(() => document.querySelector('nav.plates a[href="#limits"]').focus());

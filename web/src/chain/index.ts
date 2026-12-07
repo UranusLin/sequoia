@@ -22,7 +22,15 @@ export const walkthrough: MockChain = isPreview
   ? (client as MockChain)
   : new MockChain(config.chainId, config.realms, 1);
 
-// The offline preview's browser test counts the relayed calls (e2e/preview.test.mjs). Preview only.
-if (isPreview && typeof window !== 'undefined')
-  (window as unknown as { sequoiaPreviewRelays?: () => string[] }).sequoiaPreviewRelays = () =>
-    (client as MockChain).relays.map((r) => r.func);
+// Hooks for the offline preview's browser test (e2e/preview.test.mjs) only: present when the bundle is built
+// with VITE_E2E_HOOKS=1, which only scripts/e2e-preview.mjs sets. They count the simulator's relayed calls
+// (function names only, no arguments) and arm one-shot faults in the simulator.
+if (isPreview && import.meta.env.VITE_E2E_HOOKS === '1' && typeof window !== 'undefined') {
+  const mock = client as MockChain;
+  (window as unknown as { sequoiaTest?: unknown }).sequoiaTest = {
+    relays: () => mock.relays.map((r) => r.func),
+    failEval: (fn: string, result: string | null = null) => mock.testFailEval(fn, result),
+    holdRelay: (func: string) => mock.testHoldRelay(func),
+    releaseRelays: () => mock.testReleaseRelays(),
+  };
+}

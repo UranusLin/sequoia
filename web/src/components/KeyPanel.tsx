@@ -15,7 +15,18 @@ import { toB64, toHex } from '../lib/bytes';
  * run and this panel's button share one Register and one log.
  */
 export function KeyPanel({ reg, onRegister }: { reg: SignedCall; onRegister: () => void }) {
-  const { ident, generating, generate, registered, statusKnown, seal, unlock, forget } = useIdentity();
+  const {
+    ident,
+    generating,
+    generate,
+    registered,
+    statusKnown,
+    statusError,
+    retryStatus,
+    seal,
+    unlock,
+    forget,
+  } = useIdentity();
   const [saved, setSaved] = useState<StoredKey[]>([]);
   const [pass, setPass] = useState('');
   const [unlockFor, setUnlockFor] = useState<StoredKey | null>(null);
@@ -104,6 +115,14 @@ export function KeyPanel({ reg, onRegister }: { reg: SignedCall; onRegister: () 
                   <span className="ok">registered</span>
                 ) : statusKnown ? (
                   'not registered yet'
+                ) : statusError ? (
+                  <span data-testid="status-failed">
+                    could not read the registry ({statusError}), so it is not known whether this key is
+                    registered.{' '}
+                    <button type="button" className="link" onClick={retryStatus}>
+                      Try again
+                    </button>
+                  </span>
                 ) : (
                   'reading the registry…'
                 )}
@@ -138,6 +157,12 @@ export function KeyPanel({ reg, onRegister }: { reg: SignedCall; onRegister: () 
           >
             {isPreview ? 'Register it (preview)' : 'Register it (relayed)'}
           </button>
+        )}
+        {ident && !registered && !statusKnown && (
+          <span className="small muted" data-testid="register-waits">
+            Register waits for the registry's answer: a key unlocked or imported here may be registered
+            already{statusError ? '. Try again above' : ''}.
+          </span>
         )}
         {ident?.keygenMs != null && (
           <span className="mono small">keygen {Math.round(ident.keygenMs)} ms</span>

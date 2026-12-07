@@ -96,6 +96,9 @@ fallback; the default `./` opens from any directory.
 | `src/chain/mock.ts` | `MockChain`, the offline preview and the walkthrough simulator |
 | `src/chain/rpc.ts`, `src/chain/relayer.ts` | `RpcChain` (abci_query `vm/qrender`, `vm/qeval`, `status`, `tx`, `block`) and the relayer HTTP client (`/v1/relay`, `/v1/health`) |
 | `src/flows/signedCall.ts` | one signed call: Digest helper via `eval` → decode → check (with `DeadlineWindow()`) → registry cross-check → sign → proof of work (Register) → relay; the call specs for every plate |
+| `src/flows/quickRun.ts` | the Board quick run's steps: which call to start or wait for, bound to the run's identity |
+| `src/state/identity.tsx`, `src/state/regStatus.ts` | the visitor's key and its registry status (read, failed with a reason, or known) |
+| `src/lib/jump.ts` | the plate jump and its hold |
 | `src/flows/reverify.ts` | re-verify a board post: `pqboard.PostMessage(n)`, `pqid.KeyAt`, the signature from its block |
 | `src/components/LiveStatus.tsx` | the masthead status line (chain, height, relayer budget) |
 | `e2e/live.test.mjs`, `scripts/e2e-live.mjs`, `scripts/serve.mjs` | live Playwright tests, their runner, and a `vite preview` wrapper that cannot leak a server |
@@ -194,14 +197,21 @@ that keeps the signed call:
 - **Board cooldown**: before signing a post (by hand or in the quick run) the page reads
   `pqboard.NextPostAt(id)` and the height, and refuses a post inside the 10-block cooldown itself, with the
   realm's message, the height the identity may post again at, and "nothing was signed or sent". It compares
-  as the realm does (height < NextPostAt), so on a live chain it may refuse one block early, never late.
+  as the realm does, at the height the call would execute at (`runtime.ChainHeight() < NextPostAt`): a node
+  reports its latest committed block and a call sent now executes in the next one, so the page adds one; the
+  simulator's height is already the height its next call executes at.
 - **422 in a block**: the height and the gas the relayer paid.
 - **429** rate limit (with `retryAfterSeconds`), **429** daily budget spent, **429** queue full, **413**,
   **502**, **504**, and a relayer that does not answer: what happened, and a "Submit the same signed call
   yourself" panel with the exact `gnokey maketx call … -args <signature>` command and a copy button. The
   signature stays valid from any account until its deadline. Not offered for refusals the realm would repeat.
-- **Node down**: RPC network or HTTP errors become `NodeDownError`; nothing is signed, and the status line
-  says the node is not answering.
+- **Node down**: RPC network or HTTP errors, and a request not answered within 15 s, become `NodeDownError`;
+  nothing is signed, and the status line says the node is not answering.
+- **Registry status of an unlocked or imported key**: read with `pqid.Status` (failed after 20 s at most). A
+  read that fails is shown as "could not read the registry (reason)" with a Try again button, never as "not
+  registered yet"; Register waits for an answer and says so, and the quick run stops with the reason. If a
+  Register is refused (for instance because a stale read said "none" and the identity exists), the page reads
+  the status again and shows the key registered if the registry says it is.
 - **qeval panics** show `Error.value` (the realm's message), not the VM stack trace.
 
 The live e2e run renders 429 (rate limit, with `Retry-After`), 429 (budget), 413 and an unreachable relayer
@@ -226,6 +236,9 @@ the flow started, showed nothing).
   chain configured, the council and admin walkthroughs use a separate `MockChain` (`walkthrough` in
   `src/chain/index.ts`), never the chain client; the visitor's key is first registered in it with a real
   signature.
+- Test hooks: a bundle built with `VITE_E2E_HOOKS=1` (only `pnpm e2e:preview` sets it) has
+  `window.sequoiaTest`, which lists the simulator's relayed calls by function name (no arguments) and arms
+  one-shot faults: a failed or stale `eval`, a relay held until released. Any other build has none of it.
 
 ## Live end-to-end tests
 
@@ -278,15 +291,30 @@ runs `web/e2e/preview.test.mjs`: board, vault credit and withdraw, notary, counc
 simulator, with no request beyond the page's origin, the CSP `<meta>` present with `connect-src 'self'`, no
 CSP violation, and the layout shift on load measured. It also runs the quick run (the hero's button, double
 clicked: exactly one Register and one Post, counted in the simulator; a second run is refused on the cooldown
-before signing), forgets or replaces the key while Register is being signed (the run stops; nothing is
-posted, and the new key is not registered unasked), and jumps with the plate index at 390 and 1280 px (the
-plate lands 51 px from the top and is marked, a short plate at the end of the page too; moving focus elsewhere
-ends the hold; a modifier click does not scroll the page).
+before signing; started from the keyboard, the button keeps focus and is `aria-disabled` while it runs),
+forgets or replaces the key while Register is being signed (the run stops; nothing is posted, and the new key
+is not registered unasked), replaces the key while the old key's Register is held at the relay and runs again
+at once (the new run waits for the old Register, then registers its own key and posts once: Register,
+Register, Post), fails the registry read after unlocking a saved key (the failure, the retry and a stopped
+quick run are shown; a stale "none" read followed by a refused Register ends with the key shown registered),
+and jumps with the plate index at 390 and 1280 px (the plate lands 51 px from the top and is marked, a short
+plate at the end of the page too; a change above the plate is undone while the hold lasts, including after
+the browser's scroll anchoring has scrolled the window 600 ms after the click, and no longer once focus has
+moved elsewhere; a modifier click does not scroll the page).
+
+**The plate jump** (`src/lib/jump.ts`) holds the plate jumped to for up to 4 s: it is placed again only when
+its own position in the document moves (content above it changed height), not when content inside or below
+it grows. Only reader input (wheel, touch, a key, a pointer press) or focus moving outside the plate and the
+plate index ends the hold early; a scroll event alone does not, since scroll anchoring also scrolls the window.
+When the hold runs out, every listener is released and the plate index keeps its mark until the reader next
+scrolls.
 
 **The quick run** ("Do all three for me" on the Board plate, and the hero's button) is bound to the identity
 it is for: if that key is forgotten, replaced or unlocked over while it runs, it stops and says so, and a
-result for the old key never marks the new one registered. It waits for the registry status of an unlocked
-or imported key before registering it. With a registered key the button reads "Post again".
+result for the old key never marks the new one registered. Board has one Register and one Post call: a run
+adopts one already in flight only if it is for the run's own key, and otherwise waits for it to end and then
+starts its own. It waits for the registry status of an unlocked or imported key before registering it, and
+says so; if that read failed, it stops and says why. With a registered key the button reads "Post again".
 
 `pnpm screenshots` (stack up) builds the live site, runs register, post, attest, fund my identity, withdraw and
 a live re-verify in Chromium at 1440, 390, 1024, 768 and 375 px, fails on horizontal overflow or an off-site

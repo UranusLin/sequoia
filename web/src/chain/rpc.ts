@@ -31,6 +31,9 @@ export function abciError(base: { Error?: unknown; Log?: string }, what: string)
   return (base.Log ?? '').split('\n')[0] || `${what} failed`;
 }
 
+/** Reads only: a request to the node that has not been answered in this time has failed. */
+export const RPC_TIMEOUT_MS = 15_000;
+
 export class RpcChain implements ChainClient {
   readonly kind = 'rpc' as const;
   readonly label: string;
@@ -41,18 +44,42 @@ export class RpcChain implements ChainClient {
     readonly chainId: string,
     relayerUrl: string,
     private readonly f: Fetch = (...a) => fetch(...a),
+    /** How long one RPC request may take before the node counts as not answering. */
+    private readonly timeoutMs = RPC_TIMEOUT_MS,
   ) {
     this.label = rpcUrl;
     this.relayer = relayerUrl ? new RelayerClient(relayerUrl, f) : null;
   }
 
+  /** One JSON-RPC request, failed with NodeDownError if the node has not answered within timeoutMs. */
   private async rpc<T>(method: string, params: Record<string, unknown>): Promise<T> {
+    const ctrl = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        ctrl.abort();
+        reject(
+          new NodeDownError(
+            `The Gno node at ${this.rpcUrl} did not answer within ${Math.round(this.timeoutMs / 1000)} s (${method}).`,
+          ),
+        );
+      }, this.timeoutMs);
+    });
+    try {
+      return await Promise.race([this.send<T>(method, params, ctrl.signal), late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async send<T>(method: string, params: Record<string, unknown>, signal: AbortSignal): Promise<T> {
     let r: Response;
     try {
       r = await this.f(this.rpcUrl, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+        signal,
       });
     } catch {
       throw new NodeDownError(`The Gno node at ${this.rpcUrl} did not answer (${method}).`);

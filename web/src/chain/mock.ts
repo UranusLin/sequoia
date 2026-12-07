@@ -124,6 +124,9 @@ export class MockChain implements ChainClient {
   private txs = new Map<string, TxStatus>();
   /** Every relayed call the simulated realms accepted, in order (the preview's tests count them). */
   readonly relays: { func: string; args: string[] }[] = [];
+  /** Test-only faults, armed by the offline preview's browser test (see chain/index.ts). */
+  private faults: { fn: string; result: string | null }[] = [];
+  private holds: { func: string; gate: Promise<void>; open: () => void }[] = [];
 
   constructor(
     readonly chainId = 'dev',
@@ -189,8 +192,31 @@ export class MockChain implements ChainClient {
     return `# ${realm}\n\n(The preview renders only pqboard, pqid identity pages and pqconfig.)\n`;
   }
 
+  /**
+   * Test only: the next eval of `fn` (e.g. "Status") fails as an unreachable node would (result null), or
+   * returns `result` as a node with stale state would. Each armed fault is used once.
+   */
+  testFailEval(fn: string, result: string | null = null) {
+    this.faults.push({ fn, result });
+  }
+  /** Test only: relays of `func` wait until testReleaseRelays(), as a slow block would. */
+  testHoldRelay(func: string) {
+    let open = () => {};
+    const gate = new Promise<void>((res) => (open = res));
+    this.holds.push({ func, gate, open });
+  }
+  testReleaseRelays() {
+    for (const h of this.holds.splice(0)) h.open();
+  }
+
   async eval(realm: string, expr: string): Promise<string> {
     const { fn, args } = parseCall(expr);
+    const fault = this.faults.findIndex((f) => f.fn === fn);
+    if (fault >= 0) {
+      const [f] = this.faults.splice(fault, 1);
+      if (f.result == null) throw new ChainError(`preview: ${fn} failed (a fault armed by a test)`);
+      return f.result;
+    }
     const r = this.realms;
     const key = `${realm}.${fn}`;
     switch (key) {
@@ -321,6 +347,8 @@ export class MockChain implements ChainClient {
   /** The preview has no relayer, so a proof of work is neither asked for nor checked. */
   async relay(realm: string, func: string, args: string[], _pow?: PowSolution): Promise<RelayResult> {
     void _pow;
+    const hold = this.holds.find((h) => h.func === func);
+    if (hold) await hold.gate;
     const r = this.realms;
     const key = `${realm}.${func}`;
     try {

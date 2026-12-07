@@ -34,6 +34,8 @@ export type CallState = {
   pow?: PowProgress;
   /** This call needs a proof of work (known before the spec is built). */
   needsPow?: boolean;
+  /** The identity the call is for, as the caller named it (Board's quick run tells its own calls apart). */
+  owner?: string;
 };
 
 export function useSignedCall(client: ChainClient = defaultClient) {
@@ -55,18 +57,19 @@ export function useSignedCall(client: ChainClient = defaultClient) {
    * `spec` may be a function, so that errors while building it (a node that
    * is down) land in the log too. With `powSubject` (Register), the proof of
    * work is solved before the spec is built, so its deadline is chosen only
-   * once the slow part is over.
+   * once the slow part is over. `owner` is recorded in the state from the
+   * first step on.
    */
   const run = useCallback(
     async (
       specOrBuild: CallSpec | (() => Promise<CallSpec>),
       signer: Signer,
-      opts: { powSubject?: string } = {},
+      opts: { powSubject?: string; owner?: string } = {},
     ) => {
       const ctrl = new AbortController();
       abort.current = ctrl;
       const powFirst = !!opts.powSubject && !!client.powChallenge;
-      setS({ step: powFirst ? 'pow' : 'digest', preview, needsPow: powFirst });
+      setS({ step: powFirst ? 'pow' : 'digest', preview, needsPow: powFirst, owner: opts.owner });
       let t0 = 0;
       const timed: Signer = {
         pk: signer.pk,
