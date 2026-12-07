@@ -1,0 +1,26 @@
+{
+  "chainId": "onyx-1",
+  "rpc": "https://rpc.onyx.testnets.gno.land:443",
+  "deployer": "g1y0pgzt825nwc95prvkn4plmmcx6uzh9kj09aj4",
+  "namespace": "g1y0pgzt825nwc95prvkn4plmmcx6uzh9kj09aj4",
+  "updated": "2026-12-07T09:46:20Z",
+  "gasPrice": "1 ugnot per 1000 gas",
+  "packages": [
+    {"dir": "p/slhdsa", "path": "gno.land/p/g1y0pgzt825nwc95prvkn4plmmcx6uzh9kj09aj4/slhdsa", "txHash": "hgAXD30UG1d2EWPv6A3gtPTeWQNFN4NaukEBfcXv6Js=", "height": 1686504, "gasWanted": 41000000, "gasUsed": 27571094, "fee": "45100ugnot", "storageDeltaBytes": null, "storageFee": ""},
+    {"dir": "p/pqadmin", "path": "gno.land/p/g1y0pgzt825nwc95prvkn4plmmcx6uzh9kj09aj4/pqadmin", "txHash": "IFeAfKbnbtw/ucvR/wuqfUAaJAaLHATMC9QYBtmr9DA=", "height": 1686514, "gasWanted": 20000000, "gasUsed": 13870653, "fee": "22000ugnot", "storageDeltaBytes": null, "storageFee": ""},
+    {"dir": "r/pqid", "path": "gno.land/r/g1y0pgzt825nwc95prvkn4plmmcx6uzh9kj09aj4/pqid", "txHash": "h6Dkx1C9hPEXVXfZDtNjhdsz44HsDMyf8+2FbtuNqss=", "height": 1686526, "gasWanted": 84000000, "gasUsed": 51860993, "fee": "92400ugnot", "storageDeltaBytes": null, "storageFee": ""},
+    {"dir": "r/pqvault", "path": "gno.land/r/g1y0pgzt825nwc95prvkn4plmmcx6uzh9kj09aj4/pqvault", "txHash": "8n1Jg/V4jiDsEajPKyJ2uc4eFYK76YL63I77zCsP70I=", "height": 1686536, "gasWanted": 37000000, "gasUsed": 17362453, "fee": "40700ugnot", "storageDeltaBytes": null, "storageFee": ""},
+    {"dir": "r/pqnotary", "path": "gno.land/r/g1y0pgzt825nwc95prvkn4plmmcx6uzh9kj09aj4/pqnotary", "txHash": "ub0euBKvNSpswtc7fUv1btb+iPPbA4F7VYwqR7Ja6hU=", "height": 1686546, "gasWanted": 27000000, "gasUsed": 11573866, "fee": "29700ugnot", "storageDeltaBytes": null, "storageFee": ""},
+    {"dir": "r/pqboard", "path": "gno.land/r/g1y0pgzt825nwc95prvkn4plmmcx6uzh9kj09aj4/pqboard", "txHash": "lWAQDHwOY4TJlKJHuQWl5aG/iqmvTSX9/W8tDMI/T7U=", "height": 1686558, "gasWanted": 25000000, "gasUsed": 9773215, "fee": "27500ugnot", "storageDeltaBytes": null, "storageFee": ""},
+    {"dir": "r/pqconfig", "path": "gno.land/r/g1y0pgzt825nwc95prvkn4plmmcx6uzh9kj09aj4/pqconfig", "txHash": "Yj+Y0uE2/KLDV0iGkCztU1/68FMXNVhp0ISVhStxo1M=", "height": 1686568, "gasWanted": 28000000, "gasUsed": 12117382, "fee": "30800ugnot", "storageDeltaBytes": null, "storageFee": ""},
+    {"dir": "r/pqcouncil", "path": "gno.land/r/g1y0pgzt825nwc95prvkn4plmmcx6uzh9kj09aj4/pqcouncil", "txHash": "RpOV/CR8+NRJP5aoV3dWbVH8FI4psj+mn0jPJk14LR0=", "height": 1686578, "gasWanted": 42000000, "gasUsed": 21528162, "fee": "46200ugnot", "storageDeltaBytes": null, "storageFee": ""}
+  ],
+  "calls": [
+    {"call": "register-a", "subject": "pq15ae3b9fdbac1fcddd706d8153904b8afa60c8d0af1b58faa1a2df3d77b046628", "txHash": "IGAyVdTRR6haDUzJcow7GauB8KH5DF9M+Nw7ULdDb8Y=", "height": 1686592, "gasWanted": 67911611, "gasUsed": 50703437, "fee": "74703ugnot", "storageDeltaBytes": 3806, "storageFee": "380600ugnot"},
+    {"call": "register-b", "subject": "pq170a3b85dee008c1dabf72788f7cd3469fdd5803a09f9daea8f453012e5c9f07c", "txHash": "ICTQty9w3G3UDg6N0oFGQ3jNdT3oB/KfN7a4Yedgh2w=", "height": 1686594, "gasWanted": 67911611, "gasUsed": 51058874, "fee": "74703ugnot", "storageDeltaBytes": 4804, "storageFee": "480400ugnot"},
+    {"call": "init", "subject": "gno.land/r/g1y0pgzt825nwc95prvkn4plmmcx6uzh9kj09aj4/pqconfig", "txHash": "vqg+z5Pieu28+BYbYAZw1mCDYPcatSwT/u+dq5+5k10=", "height": 1686595, "gasWanted": 8046541, "gasUsed": 6187779, "fee": "8852ugnot", "storageDeltaBytes": 1052, "storageFee": "105200ugnot"},
+    {"call": "council", "subject": "0", "txHash": "vCIf7kEvZHR5wwg9PxRe/u9fNsRiLGT9EMRDXyJhu+I=", "height": 1686596, "gasWanted": 9677296, "gasUsed": 7444167, "fee": "10646ugnot", "storageDeltaBytes": 4149, "storageFee": "414900ugnot"}
+  ],
+  "realms": {"pqid": "gno.land/r/g1y0pgzt825nwc95prvkn4plmmcx6uzh9kj09aj4/pqid", "pqboard": "gno.land/r/g1y0pgzt825nwc95prvkn4plmmcx6uzh9kj09aj4/pqboard", "pqvault": "gno.land/r/g1y0pgzt825nwc95prvkn4plmmcx6uzh9kj09aj4/pqvault", "pqnotary": "gno.land/r/g1y0pgzt825nwc95prvkn4plmmcx6uzh9kj09aj4/pqnotary", "pqcouncil": "gno.land/r/g1y0pgzt825nwc95prvkn4plmmcx6uzh9kj09aj4/pqcouncil", "pqconfig": "gno.land/r/g1y0pgzt825nwc95prvkn4plmmcx6uzh9kj09aj4/pqconfig"},
+  "demo": {"identityA": "pq15ae3b9fdbac1fcddd706d8153904b8afa60c8d0af1b58faa1a2df3d77b046628", "identityB": "pq170a3b85dee008c1dabf72788f7cd3469fdd5803a09f9daea8f453012e5c9f07c", "council": 0, "pqconfigAdmin": "pq15ae3b9fdbac1fcddd706d8153904b8afa60c8d0af1b58faa1a2df3d77b046628"}
+}
