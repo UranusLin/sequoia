@@ -25,7 +25,9 @@ export function isPlainClick(e: ClickLike): boolean {
   return e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.defaultPrevented;
 }
 
-const READER_INPUT = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const;
+// mousedown and touchmove as well: a press on a classic scrollbar, or a drag that began before the jump,
+// reaches the window as one of these where pointerdown or touchstart does not.
+const READER_INPUT = ['wheel', 'touchstart', 'touchmove', 'keydown', 'pointerdown', 'mousedown'] as const;
 export const HOLD_MS = 4000;
 
 let target: string | null = null;
