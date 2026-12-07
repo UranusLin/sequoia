@@ -1,18 +1,29 @@
 // The visitor's SLH-DSA identity: generated in the worker, kept in memory,
 // optionally sealed into IndexedDB with a passphrase. The secret key is only
 // ever passed to the worker.
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
 import { workerKeygen } from '../crypto/signer';
 import { openKey, saveKey, sealKey, type StoredKey } from '../crypto/keystore';
 import { standaloneId, PARAM_128S } from '../lib/ids';
 import { fromB64 } from '../lib/bytes';
 import type { Signer } from '../flows/signedCall';
 import { makeSigner, type Ident } from '../flows/signers';
+import { client } from '../chain';
+import { config } from '../chain/config';
+import { goString } from '../lib/message';
+import { evalString } from '../chain/types';
+
+/** The registry's status of one identity: unknown until read (an unlocked or imported key). */
+type RegStatus = { id: string; status: 'unknown' | 'none' | 'active' };
 
 type Ctx = {
   ident: Ident | null;
+  /** The current key is registered. */
   registered: boolean;
-  setRegistered: (v: boolean) => void;
+  /** The current key's registry status has been read (or is known: a key generated here). */
+  statusKnown: boolean;
+  /** Marks `id` registered, if it is still the current key (a Register can outlive the key it was for). */
+  markRegistered: (id: string) => void;
   generating: boolean;
   generate: () => Promise<Ident>;
   unlock: (rec: StoredKey, pass: string) => Promise<void>;
@@ -26,29 +37,51 @@ const IdentityContext = createContext<Ctx | null>(null);
 
 export function IdentityProvider({ children }: { children: ReactNode }) {
   const [ident, setIdent] = useState<Ident | null>(null);
-  const [registered, setRegistered] = useState(false);
+  // Kept by identity, so that a result for one key never marks another.
+  const [reg, setReg] = useState<RegStatus | null>(null);
+  const current = useRef<string | null>(null);
   const [generating, setGenerating] = useState(false);
   const [lastSignMs, setLastSignMs] = useState<number | null>(null);
+
+  const adopt = useCallback((next: Ident | null, status: RegStatus['status']) => {
+    current.current = next?.id ?? null;
+    setIdent(next);
+    setReg(next ? { id: next.id, status } : null);
+  }, []);
+  const settle = useCallback((id: string, status: RegStatus['status']) => {
+    if (current.current === id) setReg({ id, status });
+  }, []);
 
   const generate = useCallback(async () => {
     setGenerating(true);
     try {
       const k = await workerKeygen();
       const next = { pk: k.pk, sk: k.sk, id: standaloneId(PARAM_128S, k.pk), keygenMs: k.ms };
-      setIdent(next);
-      setRegistered(false);
+      // A key made here a moment ago cannot be registered yet.
+      adopt(next, 'none');
       return next;
     } finally {
       setGenerating(false);
     }
-  }, []);
+  }, [adopt]);
 
-  const unlock = useCallback(async (rec: StoredKey, pass: string) => {
-    const sk = await openKey(rec, pass);
-    const pk = fromB64(rec.pk);
-    setIdent({ pk, sk, id: standaloneId(rec.param, pk) });
-    setRegistered(false);
-  }, []);
+  const unlock = useCallback(
+    async (rec: StoredKey, pass: string) => {
+      const sk = await openKey(rec, pass);
+      const pk = fromB64(rec.pk);
+      const id = standaloneId(rec.param, pk);
+      adopt({ pk, sk, id }, 'unknown');
+      // An unlocked or imported key may already be registered. If the read fails, the status counts as
+      // read: Register's own check before signing refuses an identity that exists.
+      client
+        .eval(config.realms.pqid, `Status(${goString(id)})`)
+        .then((r) => settle(id, evalString(r) === 'active' ? 'active' : 'none'))
+        .catch(() => settle(id, 'none'));
+    },
+    [adopt, settle],
+  );
+
+  const markRegistered = useCallback((id: string) => settle(id, 'active'), [settle]);
 
   const seal = useCallback(
     async (pass: string) => {
@@ -60,10 +93,10 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
     [ident],
   );
 
-  const forget = useCallback(() => {
-    setIdent(null);
-    setRegistered(false);
-  }, []);
+  const forget = useCallback(() => adopt(null, 'none'), [adopt]);
+
+  const registered = !!ident && reg?.id === ident.id && reg.status === 'active';
+  const statusKnown = !!ident && reg?.id === ident.id && reg.status !== 'unknown';
 
   const signer = useMemo(() => (ident ? makeSigner(ident, setLastSignMs) : null), [ident]);
 
@@ -71,7 +104,8 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
     () => ({
       ident,
       registered,
-      setRegistered,
+      statusKnown,
+      markRegistered,
       generating,
       generate,
       unlock,
@@ -80,7 +114,19 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
       signer,
       lastSignMs,
     }),
-    [ident, registered, generating, generate, unlock, seal, forget, signer, lastSignMs],
+    [
+      ident,
+      registered,
+      statusKnown,
+      markRegistered,
+      generating,
+      generate,
+      unlock,
+      seal,
+      forget,
+      signer,
+      lastSignMs,
+    ],
   );
   return <IdentityContext.Provider value={value}>{children}</IdentityContext.Provider>;
 }

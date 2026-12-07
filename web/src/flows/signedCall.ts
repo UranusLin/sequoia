@@ -201,6 +201,22 @@ export async function crossCheck(client: ChainClient, realms: Realms, m: PqidMes
   return bad;
 }
 
+/**
+ * pqboard.Post refuses a second post from an identity within 10 blocks. Read
+ * pqboard.NextPostAt first, so that a post too early is refused here, before a
+ * 2.5 s signature and a relayed call the realm would refuse. The comparison is
+ * the realm's own (height < NextPostAt); on a live chain the call would land a
+ * block later, so this may refuse one block early, never late.
+ */
+export async function checkPostCooldown(client: ChainClient, realms: Realms, id: string): Promise<void> {
+  const next = evalInt(await client.eval(realms.pqboard, `NextPostAt(${goString(id)})`));
+  const height = await client.height();
+  if (height < next)
+    throw new ChainError(
+      `pqboard: cooldown; ${id} may post again at height ${next} (the chain is at height ${height}). Checked before signing: nothing was signed or sent.`,
+    );
+}
+
 export async function deadlineFromNow(client: ChainClient): Promise<number> {
   return (await client.height()) + TTL;
 }

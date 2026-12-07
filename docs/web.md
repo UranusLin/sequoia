@@ -190,8 +190,11 @@ Every relayer outcome documented in `docs/relayer.md` is mapped in `src/chain/re
 that keeps the signed call:
 
 - **422 in simulation**: "refused by the realm", the realm's panic message, the simulated gas and "nothing
-  was submitted and no gas was paid" (live e2e: a tampered signature, and a second post inside the board
-  cooldown, where the page also says at which height the identity may post again).
+  was submitted and no gas was paid" (live e2e: a tampered signature).
+- **Board cooldown**: before signing a post (by hand or in the quick run) the page reads
+  `pqboard.NextPostAt(id)` and the height, and refuses a post inside the 10-block cooldown itself, with the
+  realm's message, the height the identity may post again at, and "nothing was signed or sent". It compares
+  as the realm does (height < NextPostAt), so on a live chain it may refuse one block early, never late.
 - **422 in a block**: the height and the gas the relayer paid.
 - **429** rate limit (with `retryAfterSeconds`), **429** daily budget spent, **429** queue full, **413**,
   **502**, **504**, and a relayer that does not answer: what happened, and a "Submit the same signed call
@@ -240,8 +243,8 @@ Content-Security-Policy violation in any test's console fails the run.
 
 1. **Board**: generate, register, sign, post; the post appears marked as yours with the relayer's height; the
    realm's own Render page (queried by the test) has the row with the 13+6 abbreviation; the flow log shows
-   window 28,800 and epoch 0; a second post right away is refused in simulation with the realm's cooldown
-   message and the page names the height; the post is re-verified from the chain on the Verify plate (Valid,
+   window 28,800 and epoch 0; a second post right away is refused by the page before signing, with the
+   realm's cooldown message, and the page names the height; the post is re-verified from the chain on the Verify plate (Valid,
    noble valid) through `PostMessage` and `KeyAt`. No request leaves localhost.
 2. **Vault**: the plate names the visitor's identity in full; "Fund my identity" solves the funder's proof of
    work and the deposit lands (`BalanceOf` = 1,000,000, read from the node by the test); asked again
@@ -272,7 +275,17 @@ Content-Security-Policy violation in any test's console fails the run.
 `web/.env.local`; the bundle then contains no RPC URL) into `web/dist-preview`, serves it on 127.0.0.1:5290 and
 runs `web/e2e/preview.test.mjs`: board, vault credit and withdraw, notary, council to passed, admin, all on the
 simulator, with no request beyond the page's origin, the CSP `<meta>` present with `connect-src 'self'`, no
-CSP violation, and the layout shift on load measured.
+CSP violation, and the layout shift on load measured. It also runs the quick run (the hero's button, double
+clicked: exactly one Register and one Post, counted in the simulator; a second run is refused on the cooldown
+before signing), forgets or replaces the key while Register is being signed (the run stops; nothing is
+posted, and the new key is not registered unasked), and jumps with the plate index at 390 and 1280 px (the
+plate lands 51 px from the top and is marked, a short plate at the end of the page too; moving focus elsewhere
+ends the hold; a modifier click does not scroll the page).
+
+**The quick run** ("Do all three for me" on the Board plate, and the hero's button) is bound to the identity
+it is for: if that key is forgotten, replaced or unlocked over while it runs, it stops and says so, and a
+result for the old key never marks the new one registered. It waits for the registry status of an unlocked
+or imported key before registering it. With a registered key the button reads "Post again".
 
 `pnpm screenshots` (stack up) builds the live site, runs register, post, attest, fund my identity, withdraw and
 a live re-verify in Chromium at 1440, 390, 1024, 768 and 375 px, fails on horizontal overflow or an off-site

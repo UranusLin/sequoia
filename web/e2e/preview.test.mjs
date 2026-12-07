@@ -89,23 +89,182 @@ test('offline preview: every plate runs on the simulator and says so', async () 
   await ctx.close();
 });
 
+/** Waits until the window has stopped scrolling. */
+async function still(page) {
+  let y = -1;
+  for (let i = 0; i < 40; i++) {
+    const now = await page.evaluate(() => window.scrollY);
+    if (now === y) return;
+    y = now;
+    await page.waitForTimeout(150);
+  }
+}
+const relays = (page) => page.evaluate(() => window.sequoiaPreviewRelays());
+const runButton = (page) => page.locator('[data-testid=quickrun]');
+const registerSigning = (page) =>
+  page.locator('.keypanel .flow li.flow-active', { hasText: 'Sign with SLH-DSA' }).waitFor({ timeout: SIGN });
+
 test('offline preview: the hero button runs key, register and post in one click', async () => {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const page = await ctx.newPage();
   page.on('pageerror', (e) => console.error('page error:', e.message));
+  // Count how often the page attaches its quick-run listener (once, not on every render).
+  await page.addInitScript(() => {
+    window.__quickrunListeners = 0;
+    const add = window.addEventListener;
+    window.addEventListener = function (type, ...rest) {
+      if (type === 'sequoia:quickrun') window.__quickrunListeners++;
+      return add.call(this, type, ...rest);
+    };
+  });
   await page.goto(BASE, { waitUntil: 'networkidle' });
-  await page.locator('[data-testid=hero-quickrun]').click();
+  // A double click starts one run: one Register, one Post.
+  await page.locator('[data-testid=hero-quickrun]').dblclick();
+  // The hero's button jumps to the Board plate like the plate index does, and it lands below the bar.
+  await still(page);
+  const top = await page.evaluate(() => document.getElementById('board').getBoundingClientRect().top);
+  assert.ok(Math.abs(top - 51) <= 4, `board plate at ${top}px`);
   await page
     .locator('.posts li.post-mine', { hasText: 'First post from a key with no account.' })
     .waitFor({ timeout: SIGN });
   assert.equal(await page.locator('.keypanel .ok').textContent(), 'registered');
-  // The run is over: the button is offered again, and a second click posts into the cooldown, not a second key.
+  await runButton(page).filter({ hasText: 'Post again' }).waitFor();
+  assert.deepEqual(await relays(page), ['Register', 'Post']);
+  assert.equal(await page.evaluate(() => window.__quickrunListeners), 1, 'quick-run listener attached once');
+  // A second click posts again with the same key: inside the cooldown it is refused before signing.
   const id = await page.locator('.keypanel .specimen dd').first().textContent();
-  assert.equal(await page.locator('[data-testid=quickrun]').textContent(), 'Do all three for me');
-  assert.ok(await page.locator('[data-testid=quickrun]').isEnabled());
-  await page.locator('[data-testid=quickrun]').click();
-  await page.locator('.compose ~ .flow .flow-error').waitFor({ timeout: SIGN });
+  assert.ok(await runButton(page).isEnabled());
+  await runButton(page).click();
+  const err = page.locator('.compose ~ .flow .flow-error', { hasText: 'cooldown' });
+  await err.waitFor({ timeout: SIGN });
+  assert.match(await err.textContent(), new RegExp(`cooldown; ${id} may post again at height \\d+`));
+  assert.match(await err.textContent(), /nothing was signed or sent/);
+  assert.equal(await page.locator('.compose ~ .flow', { hasText: 's in this browser' }).count(), 0);
+  assert.deepEqual(await relays(page), ['Register', 'Post'], 'no second Register, no second Post');
   assert.equal(await page.locator('.keypanel .specimen dd').first().textContent(), id);
+  await runButton(page).filter({ hasText: 'Post again' }).waitFor();
   await page.screenshot({ path: 'test-results/quickrun-mobile.png' });
   await ctx.close();
 });
+
+test('offline preview: forgetting the key mid-run stops the run; a new key is not registered unasked', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => console.error('page error:', e.message));
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await runButton(page).click();
+  await registerSigning(page);
+  await page.locator('details.custody summary').click();
+  await page.getByRole('button', { name: 'Forget key in memory' }).click();
+  // The Register already being signed finishes (for the key it was for); nothing follows it.
+  await page.locator('.keypanel .flow .receipt').waitFor({ timeout: SIGN });
+  await runButton(page).filter({ hasText: 'Do all three for me' }).waitFor({ timeout: 5000 });
+  assert.match(await page.locator('.quickrun').textContent(), /Stopped: the key changed/);
+  await page.getByRole('button', { name: /^Generate a key/ }).click();
+  await page.locator('.keypanel .specimen').waitFor({ timeout: SIGN });
+  await page.waitForTimeout(4000);
+  assert.equal(await page.locator('.keypanel .ok').count(), 0, 'the new key is not marked registered');
+  assert.equal(await runButton(page).textContent(), 'Do all three for me');
+  assert.deepEqual(await relays(page), ['Register'], 'no Post, no second Register');
+  await ctx.close();
+});
+
+test('offline preview: generating a new key mid-run stops the run; nothing is posted or registered for it', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => console.error('page error:', e.message));
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await runButton(page).click();
+  await registerSigning(page);
+  const first = await page.locator('.keypanel .specimen dd').first().textContent();
+  await page.getByRole('button', { name: 'Generate a new key' }).click();
+  await page
+    .locator('.keypanel .specimen dd')
+    .first()
+    .filter({ hasNotText: first })
+    .waitFor({ timeout: SIGN });
+  await runButton(page).filter({ hasText: 'Do all three for me' }).waitFor({ timeout: SIGN });
+  await page.waitForTimeout(4000);
+  assert.equal(await page.locator('.keypanel .ok').count(), 0, 'the new key is not marked registered');
+  assert.deepEqual(await relays(page), ['Register'], 'no Post, no Register for the new key');
+  assert.equal(await page.locator('.posts li').count(), 0);
+  await ctx.close();
+});
+
+for (const width of [390, 1280]) {
+  test(`offline preview: the plate index at ${width} px marks and lands the plate jumped to`, async () => {
+    const ctx = await browser.newContext({ viewport: { width, height: 844 } });
+    const page = await ctx.newPage();
+    page.on('pageerror', (e) => console.error('page error:', e.message));
+    await page.goto(BASE, { waitUntil: 'networkidle' });
+    const nav = (id) => page.locator(`nav.plates a[href="#${id}"]`);
+    const topOf = (id) => page.evaluate((i) => document.getElementById(i).getBoundingClientRect().top, id);
+    // Anything in the page scrolled into view (a plate, a focused field) lands below the sticky bar.
+    const [margins, bar] = await page.evaluate(() => [
+      ['#board', '#main', '#board textarea', '#notary button'].map((q) =>
+        parseFloat(getComputedStyle(document.querySelector(q)).scrollMarginTop),
+      ),
+      document.querySelector('nav.plates').getBoundingClientRect().height,
+    ]);
+    for (const m of margins) assert.ok(m >= bar && m < bar + 20, `scroll-margin-top ${m}px, bar ${bar}px`);
+    // Right after load.
+    await nav('vault').click();
+    await page.waitForTimeout(2000);
+    const top = await topOf('vault');
+    assert.ok(Math.abs(top - 51) <= 4, `vault plate at ${top}px`);
+    assert.equal(await nav('vault').getAttribute('aria-current'), 'location');
+    // A short plate near the end, which cannot reach the marking line: still the one marked.
+    await nav('use').click();
+    await page.waitForTimeout(2000);
+    assert.equal(await nav('use').getAttribute('aria-current'), 'location');
+    // Moving focus elsewhere ends the hold: a later change in height does not pull the page back.
+    await nav('verify').click();
+    await page.waitForTimeout(300);
+    await page.evaluate(() => document.querySelector('#board .board-head button').focus());
+    await still(page);
+    await page.evaluate(() => {
+      const d = document.createElement('div');
+      d.style.height = '300px';
+      document.getElementById('how').append(d);
+    });
+    await page.waitForTimeout(1200);
+    const verify = await topOf('verify');
+    assert.ok(Math.abs(verify - 51) > 20, `pulled back to the verify plate (${verify}px)`);
+    const btn = await page.evaluate(() =>
+      document.querySelector('#board .board-head button').getBoundingClientRect(),
+    );
+    assert.ok(btn.top >= 0 && btn.bottom <= 844, `focused button in view (${btn.top}px)`);
+    // Focus on a link in the sticky index itself does not move the page.
+    const at = await page.evaluate(() => window.scrollY);
+    await page.evaluate(() => document.querySelector('nav.plates a[href="#limits"]').focus());
+    await page.waitForTimeout(500);
+    assert.equal(await page.evaluate(() => window.scrollY), at, 'focus in the plate index scrolled the page');
+    // A modifier click leaves this tab where it is (the browser opens the link elsewhere).
+    const before = await page.evaluate(() => window.scrollY);
+    const popup = ctx.waitForEvent('page', { timeout: 3000 }).catch(() => null);
+    await nav('limits').click({ modifiers: ['ControlOrMeta'] });
+    await page.waitForTimeout(1200);
+    assert.equal(await page.evaluate(() => window.scrollY), before, 'no jump on a modifier click');
+    await (await popup)?.close();
+    // A short plate near the end, on a window tall enough that the page ends before it reaches the top:
+    // the plate jumped to is still the one marked, not the last plate.
+    const tail = await page.evaluate(
+      () =>
+        document.documentElement.scrollHeight -
+        document.getElementById('use').getBoundingClientRect().top -
+        scrollY,
+    );
+    await page.setViewportSize({ width, height: Math.round(tail + 100) });
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+    await page.waitForTimeout(300);
+    await nav('use').click();
+    await still(page);
+    await page.waitForTimeout(300);
+    assert.ok(
+      await page.evaluate(() => innerHeight + scrollY >= document.documentElement.scrollHeight - 2),
+      'at the end of the page',
+    );
+    assert.equal(await nav('use').getAttribute('aria-current'), 'location');
+    await ctx.close();
+  });
+}

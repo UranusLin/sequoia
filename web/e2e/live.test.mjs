@@ -181,7 +181,7 @@ after(async () => {
 });
 
 test('board: key, register through the relayer, sign, post, read back from the realm', async () => {
-  const { ctx, page, offsite, order } = await newPage();
+  const { ctx, page, offsite, order, relays } = await newPage();
   await page.locator('.netstate-live .dot-ok').waitFor({ timeout: 15_000 });
   const id = await register(page, order);
   const text = `live e2e post ${Date.now()}`;
@@ -196,15 +196,19 @@ test('board: key, register through the relayer, sign, post, read back from the r
   await mine.waitFor({ timeout: 15_000 });
   assert.equal((await mine.locator('.post-text').textContent()).trim(), text);
   assert.match(await mine.textContent(), new RegExp(`height ${r.height}\\b`));
-  // A second post right away: the realm's cooldown, refused in simulation, and the page says when.
+  // A second post right away: the page reads NextPostAt and refuses it before signing, and says when.
   await page.locator('.compose textarea').fill('a second post too soon');
+  const relaysBeforeCooldown = relays.length;
   await page.getByRole('button', { name: 'Sign and post' }).click();
   const cool = page.locator('.compose ~ .flow .flow-error');
   await cool.waitFor({ timeout: SIGN_TIMEOUT });
   assert.match(
     await cool.textContent(),
-    new RegExp(`no gas was paid: pqboard: cooldown; ${id} may post again at height ${r.height + 10}`),
+    new RegExp(
+      `pqboard: cooldown; ${id} may post again at height ${r.height + 10} .*nothing was signed or sent`,
+    ),
   );
+  assert.equal(relays.length, relaysBeforeCooldown, 'nothing sent to the relayer');
   assert.match(
     await page.locator('.compose .actions').textContent(),
     new RegExp(`may post again at height ${r.height + 10}`),

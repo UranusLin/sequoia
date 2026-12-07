@@ -1,5 +1,5 @@
 // Runs one signed call and exposes its progress for FlowLog.
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { workerPow } from '../crypto/signer';
 import { client as defaultClient } from '../chain';
 import { config } from '../chain/config';
@@ -118,8 +118,11 @@ export function useSignedCall(client: ChainClient = defaultClient) {
   );
 
   const reset = useCallback(() => setS({ step: 'idle', preview }), [preview]);
-  return { state: s, run, reset, cancel };
+  // One object per state, so that callers can depend on it.
+  return useMemo(() => ({ state: s, run, reset, cancel }), [s, run, reset, cancel]);
 }
+
+export type SignedCall = ReturnType<typeof useSignedCall>;
 
 /** Elapsed milliseconds since `start`, updated every 100 ms while `active`. */
 export function useElapsed(start: number | undefined, active: boolean) {

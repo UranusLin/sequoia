@@ -180,3 +180,18 @@ describe('flows against MockChain', () => {
     expect(toB64(new Uint8Array([1, 2]))).toBe('AQI=');
   });
 });
+
+describe('preview relay log', () => {
+  it('records each relayed call that the simulated realm accepted, in order', async () => {
+    const chain = new MockChain('dev', R, 1);
+    const s = signer();
+    const id = standaloneId(PARAM_128S, s.pk);
+    await signedCall(chain, R, registerSpec(R, s.pk, await deadlineFromNow(chain)), s);
+    await signedCall(chain, R, postSpec(R, id, 'hi', await deadlineFromNow(chain)), s);
+    // Refused by the realm (cooldown): not recorded.
+    await expect(
+      signedCall(chain, R, postSpec(R, id, 'again', await deadlineFromNow(chain)), s),
+    ).rejects.toThrow(/cooldown/);
+    expect(chain.relays.map((r) => r.func)).toEqual(['Register', 'Post']);
+  });
+});

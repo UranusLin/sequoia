@@ -3,6 +3,7 @@ import { isPreview } from '../chain';
 import fixtures from '../fixtures/realm-fixtures.json';
 import { fromB64, utf8 } from '../lib/bytes';
 import { PQID_CONTEXT } from '../lib/message';
+import { onJumpClick } from '../lib/jump';
 import { traceVerify } from '../crypto/slhTrace';
 import { CrossSection } from '../components/CrossSection';
 import { TraceLegend } from '../components/TraceLegend';
@@ -40,7 +41,7 @@ export function Hero() {
             className="btn btn-primary"
             href="#board"
             data-testid="hero-quickrun"
-            onClick={() => window.dispatchEvent(new Event('sequoia:quickrun'))}
+            onClick={onJumpClick('board', () => window.dispatchEvent(new Event('sequoia:quickrun')))}
           >
             Try it now, no wallet
           </a>

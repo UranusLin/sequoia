@@ -21,3 +21,8 @@ export const rpc: RpcChain | null = client instanceof RpcChain ? client : null;
 export const walkthrough: MockChain = isPreview
   ? (client as MockChain)
   : new MockChain(config.chainId, config.realms, 1);
+
+// The offline preview's browser test counts the relayed calls (e2e/preview.test.mjs). Preview only.
+if (isPreview && typeof window !== 'undefined')
+  (window as unknown as { sequoiaPreviewRelays?: () => string[] }).sequoiaPreviewRelays = () =>
+    (client as MockChain).relays.map((r) => r.func);

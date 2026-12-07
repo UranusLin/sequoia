@@ -13,6 +13,7 @@ import { defaultRealms as R } from '../chain/config';
 import { evalString } from '../chain/types';
 import type { PowSolution } from '../lib/pow';
 import {
+  checkPostCooldown,
   deadlineFromNow,
   postSpec,
   registerSpec,
@@ -176,5 +177,27 @@ describe('proof-of-work difficulty cap', () => {
       ).rejects.toThrow(/refuses anything outside 1-40 bits/);
       expect(hashed).toBe(false);
     }
+  });
+});
+
+describe('board cooldown, checked before signing a post', () => {
+  it('reads NextPostAt and refuses a post inside the cooldown without signing or relaying it', async () => {
+    const chain = new MockChain('dev', R, 1);
+    const s = signer();
+    const id = standaloneId(PARAM_128S, s.pk);
+    await signedCall(chain, R, registerSpec(R, s.pk, await deadlineFromNow(chain)), s);
+    // A new identity has never posted.
+    await expect(checkPostCooldown(chain, R, id)).resolves.toBeUndefined();
+    const first = await signedCall(chain, R, postSpec(R, id, 'one', await deadlineFromNow(chain)), s);
+    const next = first.relay.height + 10;
+    const relays = chain.relays.length;
+    const err = await checkPostCooldown(chain, R, id).catch((e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    // Board parses "cooldown" and "post again at height N" from this message.
+    expect((err as Error).message).toMatch(new RegExp(`cooldown; ${id} may post again at height ${next}\\b`));
+    expect((err as Error).message).toMatch(/nothing was signed or sent/);
+    expect(chain.relays.length).toBe(relays);
+    chain.previewAdvance(9);
+    await expect(checkPostCooldown(chain, R, id)).resolves.toBeUndefined();
   });
 });

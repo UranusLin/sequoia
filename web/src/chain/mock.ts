@@ -122,6 +122,8 @@ export class MockChain implements ChainClient {
   private offers = 0; // pqadmin offer sequence numbers, never reused
   private message = '';
   private txs = new Map<string, TxStatus>();
+  /** Every relayed call the simulated realms accepted, in order (the preview's tests count them). */
+  readonly relays: { func: string; args: string[] }[] = [];
 
   constructor(
     readonly chainId = 'dev',
@@ -490,6 +492,7 @@ export class MockChain implements ChainClient {
 
   private commit(func: string, args: string[], extra: { returned?: number } = {}): RelayResult {
     const height = this.h++;
+    this.relays.push({ func, args: [...args] });
     const hash = toHex(sha256(utf8(`${this.chainId}|${height}|${func}|${args.join('|')}`))).toUpperCase();
     const gas = RECORDED_GAS[func] ?? null;
     this.txs.set(hash, { state: 'committed', height, gasUsed: gas });

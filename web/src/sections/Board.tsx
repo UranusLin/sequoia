@@ -1,15 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { client, isPreview } from '../chain';
 import { config } from '../chain/config';
 import { RECORDED_GAS, type MockChain } from '../chain/mock';
-import { deadlineFromNow, postSpec } from '../flows/signedCall';
+import { checkPostCooldown, deadlineFromNow, postSpec, registerSpec } from '../flows/signedCall';
+import { advance, callBusy, startRun, type QuickRun, type QuickView } from '../flows/quickRun';
 import { useIdentity } from '../state/identity';
 import { useSignedCall } from '../state/useCall';
 import { KeyPanel } from '../components/KeyPanel';
 import { FlowLog } from '../components/FlowLog';
 import { Code, Fig, Id, Note, Plate } from '../components/ui';
 import { parseBoard, type BoardRow } from '../lib/render';
-import { utf8 } from '../lib/bytes';
+import { toB64, utf8 } from '../lib/bytes';
 import { traceVerify } from '../crypto/slhTrace';
 import { CrossSection } from '../components/CrossSection';
 import { TraceLegend } from '../components/TraceLegend';
@@ -30,9 +31,9 @@ const gno = `func Post(cur realm, id string, text string, deadline int64, sig []
 func PostMessage(n int) string { ... pqid.AuthorizedMessage(selfPath, p.id, p.epoch, p.nonce, p.deadline, "post|"+p.text) }`;
 
 export function Board() {
-  const { ident, registered, signer, lastSignMs, generate, generating } = useIdentity();
-  // The quick run: 'register' until the key is registered (KeyPanel does it), then 'post'.
-  const [auto, setAuto] = useState<'off' | 'register' | 'post'>('off');
+  const { ident, registered, statusKnown, markRegistered, signer, lastSignMs, generate, generating } =
+    useIdentity();
+  const reg = useSignedCall();
   const post = useSignedCall();
   const [text, setText] = useState('First post from a key with no account.');
   const [rows, setRows] = useState<BoardRow[]>([]);
@@ -51,60 +52,102 @@ export function Board() {
     void Promise.resolve().then(load);
   }, [load]);
 
+  async function register() {
+    if (!ident || !signer) return;
+    const id = ident.id;
+    // The proof of work runs first; the deadline is read from the chain only after it.
+    const r = await reg.run(
+      async () => registerSpec(config.realms, ident.pk, await deadlineFromNow(client)),
+      signer,
+      { powSubject: toB64(ident.pk) },
+    );
+    // Only for the key it registered: the visitor may have replaced it meanwhile.
+    if (r) markRegistered(id);
+  }
+
   async function send() {
     if (!ident || !signer) return;
-    const r = await post.run(
-      async () => postSpec(config.realms, ident.id, text, await deadlineFromNow(client)),
-      signer,
-    );
+    const id = ident.id;
+    const r = await post.run(async () => {
+      // A post inside the cooldown is refused here, before signing.
+      await checkPostCooldown(client, config.realms, id);
+      return postSpec(config.realms, id, text, await deadlineFromNow(client));
+    }, signer);
     if (r) {
       await load();
       window.dispatchEvent(new Event('sequoia:board-changed'));
     }
   }
 
-  const postStep = post.state.step;
-  const postBusy = !['idle', 'done', 'error'].includes(postStep);
-  const quickRun = useCallback(async () => {
-    if (auto !== 'off' || generating || postBusy) return;
-    post.reset();
-    setAuto(registered ? 'post' : 'register');
-    if (!ident) {
-      try {
-        await generate();
-      } catch {
-        setAuto('off');
-      }
-    }
-  }, [auto, generating, postBusy, post, registered, ident, generate]);
+  // The quick run ("Do all three for me", and the hero's button): bound to the identity it is for, it
+  // stops if that key is forgotten or replaced. See flows/quickRun.ts.
+  const [run, setRunState] = useState<QuickRun | null>(null);
+  const runNow = useRef<QuickRun | null>(null);
+  const setRun = useCallback((r: QuickRun | null) => {
+    runNow.current = r;
+    setRunState(r);
+  }, []);
+  const [runMsg, setRunMsg] = useState('');
+  const view: QuickView = {
+    id: ident?.id ?? null,
+    generating,
+    statusKnown,
+    registered,
+    regStep: reg.state.step,
+    postStep: post.state.step,
+  };
+  function quickRun() {
+    // A ref, not state: a double click must not start two runs.
+    if (runNow.current) return;
+    setRunMsg('');
+    const r = startRun(view);
+    setRun(r);
+    if (r.stage === 'key' && !generating)
+      generate().catch((e: Error) => {
+        if (runNow.current === r) setRun(null);
+        setRunMsg(`Could not generate a key: ${e.message}`);
+      });
+  }
+  function step() {
+    const cur = runNow.current;
+    if (!cur) return;
+    const a = advance(cur, view);
+    if (a.run !== cur) setRun(a.run);
+    if (a.stopped) setRunMsg(a.stopped);
+    if (a.act === 'register') void register();
+    if (a.act === 'post') void send();
+  }
+  // The latest render's handlers, for the window listener and the step below.
+  const latest = useRef({ quickRun, step });
   useEffect(() => {
-    const h = () => void quickRun();
+    latest.current = { quickRun, step };
+  });
+  useEffect(() => {
+    const h = () => latest.current.quickRun();
     window.addEventListener('sequoia:quickrun', h);
     return () => window.removeEventListener('sequoia:quickrun', h);
-  }, [quickRun]);
+  }, []);
   useEffect(() => {
-    if (auto === 'off' || !registered || !signer || postStep !== 'idle') return;
-    void Promise.resolve()
-      .then(send)
-      .finally(() => setAuto('off'));
-    // send reads the current identity and text; this effect runs again when the stage changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [auto, registered, signer, postStep]);
-  const autoNote =
-    auto === 'off'
-      ? ''
-      : !ident
-        ? 'Step 1 of 3: generating a key in a worker…'
-        : !registered
-          ? 'Step 2 of 3: registering the key. The log below shows each part.'
-          : 'Step 3 of 3: signing the post…';
+    if (run) void Promise.resolve().then(() => latest.current.step());
+  }, [run, view.id, generating, statusKnown, registered, view.regStep, view.postStep]);
+  const autoNote = !run
+    ? ''
+    : run.stage === 'key'
+      ? 'Step 1 of 3: generating a key in a worker…'
+      : run.stage === 'register'
+        ? 'Step 2 of 3: registering the key. The log below shows each part.'
+        : 'Step 3 of 3: checking the board cooldown, then signing the post…';
 
   const res = post.state.result;
   const trace = useMemo(
-    () => (res && ident ? traceVerify(ident.pk, res.messageBytes, res.sig, utf8(PQID_CONTEXT)) : null),
+    () =>
+      // The post may have been signed by a key that has since been replaced.
+      res && ident && res.message.id === ident.id
+        ? traceVerify(ident.pk, res.messageBytes, res.sig, utf8(PQID_CONTEXT))
+        : null,
     [res, ident],
   );
-  const busy = !['idle', 'done', 'error'].includes(post.state.step);
+  const busy = callBusy(post.state.step);
   const cooldown = post.state.step === 'error' && post.state.error?.includes('cooldown');
   const nextAt = cooldown ? /post again at height (\d+)/.exec(post.state.error ?? '')?.[1] : undefined;
 
@@ -166,19 +209,22 @@ export function Board() {
           type="button"
           className="btn btn-primary"
           data-testid="quickrun"
-          onClick={() => void quickRun()}
-          disabled={auto !== 'off' || generating || postBusy}
+          onClick={quickRun}
+          disabled={!!run}
         >
-          {auto !== 'off' ? 'Running…' : 'Do all three for me'}
+          {run ? 'Running…' : registered ? 'Post again' : 'Do all three for me'}
         </button>
         <span className="small" role="status">
           {autoNote ||
-            (isPreview
-              ? 'About ten seconds, most of it two signatures. Or take the steps one at a time below.'
-              : 'About half a minute: a proof of work, two signatures, two blocks. Or take the steps one at a time below.')}
+            runMsg ||
+            (registered
+              ? 'Signs and posts the text below with this key. One post per identity every 10 blocks.'
+              : isPreview
+                ? 'About ten seconds, most of it two signatures. Or take the steps one at a time below.'
+                : 'About half a minute: a proof of work, two signatures, two blocks. Or take the steps one at a time below.')}
         </span>
       </div>
-      <KeyPanel auto={auto === 'register'} onAutoStop={() => setAuto('off')} />
+      <KeyPanel reg={reg} onRegister={register} />
 
       <div className={`compose ${!registered ? 'is-disabled' : ''}`}>
         <label className="field">

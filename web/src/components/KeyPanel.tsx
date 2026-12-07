@@ -1,26 +1,21 @@
 // Key generation, registration, and demo-grade custody.
 import { useEffect, useRef, useState } from 'react';
 import { useIdentity } from '../state/identity';
-import { useSignedCall } from '../state/useCall';
+import type { SignedCall } from '../state/useCall';
 import { FlowLog } from './FlowLog';
-import { client, isPreview } from '../chain';
-import { config } from '../chain/config';
-import { deadlineFromNow, registerSpec } from '../flows/signedCall';
+import { isPreview } from '../chain';
+import { callBusy } from '../flows/quickRun';
 import { listKeys, parseKeyFile, type StoredKey } from '../crypto/keystore';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { keyId, PARAM_128S } from '../lib/ids';
 import { toB64, toHex } from '../lib/bytes';
-import { goString } from '../lib/message';
-import { evalString } from '../chain/types';
 
 /**
- * `auto`: the quick run on the Board plate is in its register stage; register as soon as there is a
- * key, and tell the plate (`onAutoStop`) if that fails so it stops waiting.
+ * The key, its status, and the Register call. Board owns the call (`reg`, `onRegister`), so that its quick
+ * run and this panel's button share one Register and one log.
  */
-export function KeyPanel({ auto = false, onAutoStop }: { auto?: boolean; onAutoStop?: () => void }) {
-  const { ident, generating, generate, registered, setRegistered, signer, seal, unlock, forget } =
-    useIdentity();
-  const reg = useSignedCall();
+export function KeyPanel({ reg, onRegister }: { reg: SignedCall; onRegister: () => void }) {
+  const { ident, generating, generate, registered, statusKnown, seal, unlock, forget } = useIdentity();
   const [saved, setSaved] = useState<StoredKey[]>([]);
   const [pass, setPass] = useState('');
   const [unlockFor, setUnlockFor] = useState<StoredKey | null>(null);
@@ -30,45 +25,6 @@ export function KeyPanel({ auto = false, onAutoStop }: { auto?: boolean; onAutoS
   useEffect(() => {
     listKeys().then(setSaved, () => setSaved([]));
   }, []);
-
-  // An unlocked or imported key may already be registered.
-  useEffect(() => {
-    if (!ident) return;
-    client
-      .eval(config.realms.pqid, `Status(${goString(ident.id)})`)
-      .then((r) => evalString(r) === 'active' && setRegistered(true))
-      .catch(() => {});
-  }, [ident, setRegistered]);
-
-  async function register() {
-    if (!ident || !signer) return;
-    // The proof of work runs first; the deadline is read from the chain only after it.
-    const r = await reg.run(
-      async () => registerSpec(config.realms, ident.pk, await deadlineFromNow(client)),
-      signer,
-      { powSubject: toB64(ident.pk) },
-    );
-    if (r) setRegistered(true);
-  }
-
-  const regStep = reg.state.step;
-  const autoFired = useRef<string | null>(null);
-  useEffect(() => {
-    if (!auto) {
-      autoFired.current = null;
-      return;
-    }
-    if (!ident || !signer || registered) return;
-    if (autoFired.current === ident.id) {
-      if (regStep === 'error') onAutoStop?.();
-      return;
-    }
-    if (regStep !== 'idle' && regStep !== 'done' && regStep !== 'error') return;
-    autoFired.current = ident.id;
-    void register();
-    // register reads the current ident and signer; this effect runs again when they change.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [auto, ident, signer, registered, regStep]);
 
   async function doSeal(download: boolean) {
     try {
@@ -143,7 +99,15 @@ export function KeyPanel({ auto = false, onAutoStop }: { auto?: boolean; onAutoS
             </div>
             <div>
               <dt>status</dt>
-              <dd>{registered ? <span className="ok">registered</span> : 'not registered yet'}</dd>
+              <dd>
+                {registered ? (
+                  <span className="ok">registered</span>
+                ) : statusKnown ? (
+                  'not registered yet'
+                ) : (
+                  'reading the registry…'
+                )}
+              </dd>
             </div>
           </dl>
         )}
@@ -157,15 +121,20 @@ export function KeyPanel({ auto = false, onAutoStop }: { auto?: boolean; onAutoS
         </p>
       )}
       <div className="actions">
-        <button type="button" className="btn" onClick={() => generate()} disabled={generating}>
+        <button
+          type="button"
+          className="btn"
+          onClick={() => generate().catch((e: Error) => setNote(`Could not generate a key: ${e.message}`))}
+          disabled={generating}
+        >
           {generating ? 'Generating…' : ident ? 'Generate a new key' : 'Generate a key'}
         </button>
         {ident && !registered && (
           <button
             type="button"
             className="btn btn-primary"
-            onClick={register}
-            disabled={reg.state.step !== 'idle' && reg.state.step !== 'done' && reg.state.step !== 'error'}
+            onClick={onRegister}
+            disabled={!statusKnown || callBusy(reg.state.step)}
           >
             {isPreview ? 'Register it (preview)' : 'Register it (relayed)'}
           </button>

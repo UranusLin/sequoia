@@ -35,6 +35,13 @@ html {
   scroll-behavior: smooth;
   -webkit-text-size-adjust: 100%;
 }
+/* The plate index is sticky at the top: anything in the page scrolled into view (a plate jumped to, a
+   field reached with Tab) lands 3.2rem down, below it. Not scroll-padding on html: that would also scroll
+   the page whenever a link in the sticky index itself takes focus. */
+main,
+main * {
+  scroll-margin-top: 3.2rem;
+}
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
@@ -548,7 +555,6 @@ details[open] > summary::before {
 .plate {
   padding: clamp(2.5rem, 6vw, 4.5rem) 0;
   border-bottom: 1px solid var(--rule);
-  scroll-margin-top: 3.2rem;
 }
 .plate-head {
   display: grid;
