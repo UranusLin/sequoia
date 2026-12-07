@@ -69,41 +69,41 @@ Variables are read at build time (`import.meta.env`), and the same values build 
 Content-Security-Policy (below). `VITE_BASE=/` builds absolute asset paths for a host with an SPA
 fallback; the default `./` opens from any directory.
 
-| variable | meaning | default |
-|---|---|---|
-| `VITE_GNO_RPC_URL` | Gno RPC endpoint (JSON-RPC). Empty: offline preview. | empty |
-| `VITE_GNO_CHAIN_ID` | chain ID the realms' messages must name | `dev` |
-| `VITE_RELAYER_URL` | relayer base URL (`/v1/relay`, `/v1/config`, `/v1/health`) | empty |
-| `VITE_DEMO_FUNDER_URL` | demo funder base URL (`/v1/fund`); empty hides the "fund my identity" button | empty |
-| `VITE_DEMO_IDENTITY` | a pre-funded identity shown read-only on the Vault plate | empty |
-| `VITE_DEMO_COUNCIL` | council number shown read-only on the Council plate | empty |
-| `VITE_REALM_PQID`, `_PQBOARD`, `_PQVAULT`, `_PQNOTARY`, `_PQCOUNCIL`, `_PQCONFIG` | realm paths | `gno.land/r/slhgno/...` |
+| variable                                                                          | meaning                                                                      | default                 |
+| --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ----------------------- |
+| `VITE_GNO_RPC_URL`                                                                | Gno RPC endpoint (JSON-RPC). Empty: offline preview.                         | empty                   |
+| `VITE_GNO_CHAIN_ID`                                                               | chain ID the realms' messages must name                                      | `dev`                   |
+| `VITE_RELAYER_URL`                                                                | relayer base URL (`/v1/relay`, `/v1/config`, `/v1/health`)                   | empty                   |
+| `VITE_DEMO_FUNDER_URL`                                                            | demo funder base URL (`/v1/fund`); empty hides the "fund my identity" button | empty                   |
+| `VITE_DEMO_IDENTITY`                                                              | a pre-funded identity shown read-only on the Vault plate                     | empty                   |
+| `VITE_DEMO_COUNCIL`                                                               | council number shown read-only on the Council plate                          | empty                   |
+| `VITE_REALM_PQID`, `_PQBOARD`, `_PQVAULT`, `_PQNOTARY`, `_PQCOUNCIL`, `_PQCONFIG` | realm paths                                                                  | `gno.land/r/slhgno/...` |
 
 ## Structure
 
-| path | what |
-|---|---|
-| `src/crypto/slhTrace.ts` | step-by-step SLH-DSA-SHA2-128s verifier, a line-for-line port of `p/slhdsa`; returns every intermediate value |
-| `src/crypto/stages.ts`, `src/components/CrossSection.tsx`, `TraceLegend.tsx` | the cross-section diagram and its text equivalent, drawn from a trace |
-| `src/crypto/slh.ts`, `signer.worker.ts`, `signer.ts` | `@noble/post-quantum` keygen and signing, and proof-of-work searches (`src/lib/pow.ts`), in a Web Worker |
-| `src/crypto/keystore.ts` | passphrase-sealed keys in IndexedDB; export and import as a file |
-| `src/lib/message.ts` | decodes the pqid message and checks every field and the deadline window against the request (as `tools/pqsign` does) |
-| `src/lib/encode.ts` | the pqid v3 encoder, used only by the offline simulator (re-verifying a live post uses the realm's `PostMessage`); pinned to `fixturegen` |
-| `src/lib/render.ts` | readers for the realms' Render pages (tables, escaped cells, `[ShortID](…:<ID>)` links); tested on pages captured from gnodev (`src/chain/testdata/`) |
-| `src/lib/tx.ts` | reads `MsgCall`s from a block's raw transaction (protobuf wire format) |
-| `src/lib/gnokey.ts` | the "submit it yourself" `gnokey maketx call` text for a failed relay |
-| `src/chain/types.ts` | `ChainClient`: `render`, `eval`, `relay`, `txStatus`, `height`, `blockTxs`; `RelayError`, `NodeDownError` |
-| `src/chain/mock.ts` | `MockChain`, the offline preview and the walkthrough simulator |
-| `src/chain/rpc.ts`, `src/chain/relayer.ts` | `RpcChain` (abci_query `vm/qrender`, `vm/qeval`, `status`, `tx`, `block`) and the relayer HTTP client (`/v1/relay`, `/v1/health`) |
-| `src/flows/signedCall.ts` | one signed call: Digest helper via `eval` → decode → check (with `DeadlineWindow()`) → registry cross-check → sign → proof of work (Register) → relay; the call specs for every plate |
-| `src/flows/quickRun.ts` | the Board quick run's steps: which call to start or wait for, bound to the run's identity |
-| `src/state/identity.tsx`, `src/state/regStatus.ts` | the visitor's key and its registry status (read, failed with a reason, or known) |
-| `src/lib/jump.ts` | the plate jump and its hold |
-| `src/flows/reverify.ts` | re-verify a board post: `pqboard.PostMessage(n)`, `pqid.KeyAt`, the signature from its block |
-| `src/components/LiveStatus.tsx` | the masthead status line (chain, height, relayer budget) |
-| `e2e/live.test.mjs`, `scripts/e2e-live.mjs`, `scripts/serve.mjs` | live Playwright tests, their runner, and a `vite preview` wrapper that cannot leak a server |
-| `src/content/snippet.ts` | the "Use it in your realm" snippet; a test requires it to appear verbatim in `README.md` |
-| `src/sections/*` | the ten plates |
+| path                                                                         | what                                                                                                                                                                                  |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/crypto/slhTrace.ts`                                                     | step-by-step SLH-DSA-SHA2-128s verifier, a line-for-line port of `p/slhdsa`; returns every intermediate value                                                                         |
+| `src/crypto/stages.ts`, `src/components/CrossSection.tsx`, `TraceLegend.tsx` | the cross-section diagram and its text equivalent, drawn from a trace                                                                                                                 |
+| `src/crypto/slh.ts`, `signer.worker.ts`, `signer.ts`                         | `@noble/post-quantum` keygen and signing, and proof-of-work searches (`src/lib/pow.ts`), in a Web Worker                                                                              |
+| `src/crypto/keystore.ts`                                                     | passphrase-sealed keys in IndexedDB; export and import as a file                                                                                                                      |
+| `src/lib/message.ts`                                                         | decodes the pqid message and checks every field and the deadline window against the request (as `tools/pqsign` does)                                                                  |
+| `src/lib/encode.ts`                                                          | the pqid v3 encoder, used only by the offline simulator (re-verifying a live post uses the realm's `PostMessage`); pinned to `fixturegen`                                             |
+| `src/lib/render.ts`                                                          | readers for the realms' Render pages (tables, escaped cells, `[ShortID](…:<ID>)` links); tested on pages captured from gnodev (`src/chain/testdata/`)                                 |
+| `src/lib/tx.ts`                                                              | reads `MsgCall`s from a block's raw transaction (protobuf wire format)                                                                                                                |
+| `src/lib/gnokey.ts`                                                          | the "submit it yourself" `gnokey maketx call` text for a failed relay                                                                                                                 |
+| `src/chain/types.ts`                                                         | `ChainClient`: `render`, `eval`, `relay`, `txStatus`, `height`, `blockTxs`; `RelayError`, `NodeDownError`                                                                             |
+| `src/chain/mock.ts`                                                          | `MockChain`, the offline preview and the walkthrough simulator                                                                                                                        |
+| `src/chain/rpc.ts`, `src/chain/relayer.ts`                                   | `RpcChain` (abci_query `vm/qrender`, `vm/qeval`, `status`, `tx`, `block`) and the relayer HTTP client (`/v1/relay`, `/v1/health`)                                                     |
+| `src/flows/signedCall.ts`                                                    | one signed call: Digest helper via `eval` → decode → check (with `DeadlineWindow()`) → registry cross-check → sign → proof of work (Register) → relay; the call specs for every plate |
+| `src/flows/quickRun.ts`                                                      | the Board quick run's steps: which call to start or wait for, bound to the run's identity                                                                                             |
+| `src/state/identity.tsx`, `src/state/regStatus.ts`                           | the visitor's key and its registry status (read, failed with a reason, or known)                                                                                                      |
+| `src/lib/jump.ts`                                                            | the plate jump and its hold                                                                                                                                                           |
+| `src/flows/reverify.ts`                                                      | re-verify a board post: `pqboard.PostMessage(n)`, `pqid.KeyAt`, the signature from its block                                                                                          |
+| `src/components/LiveStatus.tsx`                                              | the masthead status line (chain, height, relayer budget)                                                                                                                              |
+| `e2e/live.test.mjs`, `scripts/e2e-live.mjs`, `scripts/serve.mjs`             | live Playwright tests, their runner, and a `vite preview` wrapper that cannot leak a server                                                                                           |
+| `src/content/snippet.ts`                                                     | the "Use it in your realm" snippet; a test requires it to appear verbatim in `README.md`                                                                                              |
+| `src/sections/*`                                                             | the ten plates                                                                                                                                                                        |
 
 ## What is real and what is preview
 
@@ -121,7 +121,7 @@ Real in every mode:
   shown.
 - **The message checks.** Signing never starts from bytes the site built. It asks the realm's Digest helper
   with `vm/qeval`, decodes the bytes (pqid v3: `lp(chain) lp(pqid) lp(action) lp(caller) lp(ID) u64(epoch)
-  SHA-256(current pk) u64(nonce) u64(deadline) lp(payload)`) and refuses to sign unless chain, pqid path,
+SHA-256(current pk) u64(nonce) u64(deadline) lp(payload)`) and refuses to sign unless chain, pqid path,
   action, caller realm, identity, the key (SHA-256 of the key about to sign), deadline and the exact payload
   are what the user asked for, and the deadline lies between the node's current height and that height plus
   `pqid.DeadlineWindow()`, which it reads from the realm once. Then it compares the epoch, nonce and key
@@ -150,15 +150,15 @@ Real in every mode:
 
 ### Live, per plate (chain configured)
 
-| plate | mode | what runs |
-|---|---|---|
-| masthead | live | one status line: chain ID, height (polled every 5 s), the relayer's remaining daily gas and ugnot budget from `/v1/health`; "node not answering", "relayer offline" or a chain-ID mismatch instead when that happens |
-| III Board | live | generate a key, `pqid.Register` (the relayer's proof of work first, with elapsed and expected time and a Cancel button; only then the bytes to sign, so the 40-block deadline covers signing and submitting only) and `pqboard.Post` through the relayer; the receipt shows the relayer's tx hash (base64, as gnokey prints it), height, the gas the node reported and what the relayer paid; the list is read back from `pqboard`'s `Render` and your post is marked |
-| IV Vault | live | the demo identity's balance read-only (the visitor does not hold its key, which is the point); "Fund my identity (testnet demo)" solves the funder's proof of work in the worker (progress, elapsed and expected time, Cancel) and asks the demo funder for one 1,000,000 ugnot `Deposit` to the visitor's own identity, once ever; then a signed `Withdraw` through the relayer. Without a funder URL the plate shows the gnokey `Deposit` command instead |
-| V Notary | live | a dropped or chosen file is hashed in the page with WebCrypto (the file is never uploaded; the e2e test checks no request carries its content); `Attest` through the relayer; "Look up this hash" reads `pqnotary`'s `hash/<hex>` page, with or without a key |
-| VI Council | read-only + walkthrough | the demo council's members, confirmation and proposals from `pqcouncil`'s `council/<n>` page; the 2-of-2 walkthrough (you and a second browser key) runs on an in-page simulator and is labelled "simulated in this page, not on the chain" |
-| VII Admin | read-only + walkthrough | `pqconfig.Admin()`, `Message()`, `Deployer()`; the `SetMessage` walkthrough runs on the simulator, labelled the same way |
-| VIII Verify | browser, plus live re-verify | unchanged; plus "Re-verify from the chain" for any post on the board (below) |
+| plate       | mode                         | what runs                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ----------- | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| masthead    | live                         | one status line: chain ID, height (polled every 5 s), the relayer's remaining daily gas and ugnot budget from `/v1/health`; "node not answering", "relayer offline" or a chain-ID mismatch instead when that happens                                                                                                                                                                                                                                                  |
+| III Board   | live                         | generate a key, `pqid.Register` (the relayer's proof of work first, with elapsed and expected time and a Cancel button; only then the bytes to sign, so the 40-block deadline covers signing and submitting only) and `pqboard.Post` through the relayer; the receipt shows the relayer's tx hash (base64, as gnokey prints it), height, the gas the node reported and what the relayer paid; the list is read back from `pqboard`'s `Render` and your post is marked |
+| IV Vault    | live                         | the demo identity's balance read-only (the visitor does not hold its key, which is the point); "Fund my identity (testnet demo)" solves the funder's proof of work in the worker (progress, elapsed and expected time, Cancel) and asks the demo funder for one 1,000,000 ugnot `Deposit` to the visitor's own identity, once ever; then a signed `Withdraw` through the relayer. Without a funder URL the plate shows the gnokey `Deposit` command instead           |
+| V Notary    | live                         | a dropped or chosen file is hashed in the page with WebCrypto (the file is never uploaded; the e2e test checks no request carries its content); `Attest` through the relayer; "Look up this hash" reads `pqnotary`'s `hash/<hex>` page, with or without a key                                                                                                                                                                                                         |
+| VI Council  | read-only + walkthrough      | the demo council's members, confirmation and proposals from `pqcouncil`'s `council/<n>` page; the 2-of-2 walkthrough (you and a second browser key) runs on an in-page simulator and is labelled "simulated in this page, not on the chain"                                                                                                                                                                                                                           |
+| VII Admin   | read-only + walkthrough      | `pqconfig.Admin()`, `Message()`, `Deployer()`; the `SetMessage` walkthrough runs on the simulator, labelled the same way                                                                                                                                                                                                                                                                                                                                              |
+| VIII Verify | browser, plus live re-verify | unchanged; plus "Re-verify from the chain" for any post on the board (below)                                                                                                                                                                                                                                                                                                                                                                                          |
 
 **Why the vault uses a separate funder.** A deposit must carry coins, and the relayer never attaches coins
 (`Send` is always empty; `pqvault.Deposit` is deliberately not on its allowlist). Changing that would be a
@@ -196,10 +196,10 @@ that keeps the signed call:
   was submitted and no gas was paid" (live e2e: a tampered signature).
 - **Board cooldown**: before signing a post (by hand or in the quick run) the page reads
   `pqboard.NextPostAt(id)` and the height, and refuses a post inside the 10-block cooldown itself, with the
-  realm's message, the height the identity may post again at, and "nothing was signed or sent". It compares
-  as the realm does, at the height the call would execute at (`runtime.ChainHeight() < NextPostAt`): a node
-  reports its latest committed block and a call sent now executes in the next one, so the page adds one; the
-  simulator's height is already the height its next call executes at.
+  realm's message, the height the identity may post again at, and "nothing was signed or sent". The realm
+  refuses while `runtime.ChainHeight() < NextPostAt`; the page compares the height the node reports, which
+  is also the height the relayer's simulation runs at, so it never lets through a post that simulation
+  refuses (it refuses one block earlier than the realm would in a block).
 - **422 in a block**: the height and the gas the relayer paid.
 - **429** rate limit (with `retryAfterSeconds`), **429** daily budget spent, **429** queue full, **413**,
   **502**, **504**, and a relayer that does not answer: what happened, and a "Submit the same signed call
@@ -356,14 +356,14 @@ of the 2-5 s aimed for, with a median of 1.6 s; 21 bits doubles the expected wor
 One `pnpm e2e:live` run on a fresh `tools/dev-stack.sh` chain at `7bc29ea` (2026-12-07, Gno v1.8.1), as the
 page showed the relayer's or the funder's response:
 
-| call | height | gas used | relayer paid (ugnot) |
-|---|---|---|---|
-| `pqid.Register` (eight fresh identities, each with a proof of work) | 36, 45, 58, 65, 79, 87, 91, 102 | 51,810,788; 52,639,592; 52,406,569; 53,037,472; 51,946,674; 51,976,129; 52,629,575; 53,576,961 | 1,469,100–1,473,300 |
-| `pqboard.Post` | 39 | 54,580,539 | 1,652,400 |
-| `pqvault.Deposit` by the demo funder (its own account) | 47 | 7,838,556 | - |
-| `pqvault.Withdraw` | 50 | 57,007,238 | 1,156,600 |
-| `pqnotary.Attest` | 61 | 58,224,697 | 2,266,100 |
-| `pqboard.Post`, one signature byte flipped | refused in simulation | 50,393,644 (simulated) | 0; balance and sequence unchanged |
+| call                                                                | height                          | gas used                                                                                       | relayer paid (ugnot)              |
+| ------------------------------------------------------------------- | ------------------------------- | ---------------------------------------------------------------------------------------------- | --------------------------------- |
+| `pqid.Register` (eight fresh identities, each with a proof of work) | 36, 45, 58, 65, 79, 87, 91, 102 | 51,810,788; 52,639,592; 52,406,569; 53,037,472; 51,946,674; 51,976,129; 52,629,575; 53,576,961 | 1,469,100–1,473,300               |
+| `pqboard.Post`                                                      | 39                              | 54,580,539                                                                                     | 1,652,400                         |
+| `pqvault.Deposit` by the demo funder (its own account)              | 47                              | 7,838,556                                                                                      | -                                 |
+| `pqvault.Withdraw`                                                  | 50                              | 57,007,238                                                                                     | 1,156,600                         |
+| `pqnotary.Attest`                                                   | 61                              | 58,224,697                                                                                     | 2,266,100                         |
+| `pqboard.Post`, one signature byte flipped                          | refused in simulation           | 50,393,644 (simulated)                                                                         | 0; balance and sequence unchanged |
 
 **Gas across a session.** An earlier session saw `Register` rise from about 51 M to 56.5 M. Measured with
 `tools/gas-growth.sh` ([e2e-gnodev.md](e2e-gnodev.md#gas-growth)): pqid's activity log was a slice rewritten
@@ -386,8 +386,8 @@ Not deployed. Commands for Onyx and Vercel: [deploy.md](deploy.md#the-website). 
 - **Content-Security-Policy**, as a `<meta>` written into `index.html` at build time from the `VITE_*`
   values (`web/build/csp.ts`), so any static host serves it and it cannot drift from the configuration:
   `default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; font-src 'self'; img-src
-  'self' data:; connect-src 'self' <RPC origin> <relayer origin> <funder origin>; manifest-src 'self';
-  base-uri 'none'; form-action 'none'`. No `unsafe-inline`, `unsafe-eval` or `wasm-unsafe-eval`: the build
+'self' data:; connect-src 'self' <RPC origin> <relayer origin> <funder origin>; manifest-src 'self';
+base-uri 'none'; form-action 'none'`. No `unsafe-inline`, `unsafe-eval` or `wasm-unsafe-eval`: the build
   has no inline script or style element, React sets styles through the CSSOM, the signer and the proof of
   work are plain JavaScript in a same-origin worker, and assets are never inlined as `data:` (Vite's default
   inlined the small fonts, which the e2e run caught as violations; `assetsInlineLimit: 0`). The offline

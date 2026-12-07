@@ -205,16 +205,17 @@ export async function crossCheck(client: ChainClient, realms: Realms, m: PqidMes
  * pqboard.Post refuses a second post from an identity within 10 blocks. Read
  * pqboard.NextPostAt first, so that a post too early is refused here, before a
  * 2.5 s signature and a relayed call the realm would refuse. The realm
- * compares the height the call executes at (runtime.ChainHeight() <
- * NextPostAt); so does this. A node reports its latest committed block, and a
- * call sent now executes in the next one at the earliest; the simulator's
- * height() is already the height its next call executes at.
+ * refuses while runtime.ChainHeight() < NextPostAt. The relayer simulates the
+ * call before it broadcasts, and a node's simulation runs at its latest
+ * committed height, not at the next block's: so the page compares the height
+ * the node reports as it is. That refuses one block earlier than the realm
+ * itself would in a block, and never lets through a post the relayer's
+ * simulation refuses.
  */
 export async function checkPostCooldown(client: ChainClient, realms: Realms, id: string): Promise<void> {
   const next = evalInt(await client.eval(realms.pqboard, `NextPostAt(${goString(id)})`));
   const height = await client.height();
-  const executesAt = client.kind === 'rpc' ? height + 1 : height;
-  if (executesAt < next)
+  if (height < next)
     throw new ChainError(
       `pqboard: cooldown; ${id} may post again at height ${next} (the chain is at height ${height}). Checked before signing: nothing was signed or sent.`,
     );

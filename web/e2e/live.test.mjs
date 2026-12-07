@@ -481,7 +481,13 @@ test('relayer and node failures are explained with the gnokey path (stubbed 429,
     assert.match(cmd, /gnokey maketx call/);
     assert.match(cmd, /-func Post/);
     assert.match(cmd, /-args [A-Za-z0-9+/]{10000,}={0,2}\s/, 'the signature is in the command');
-    assert.match(cmd, /-chainid dev -remote 127\.0\.0\.1:26657/);
+    // The command names the configured chain and node.
+    assert.ok(
+      cmd.includes(
+        `-chainid ${env.VITE_GNO_CHAIN_ID} -remote ${RPC.replace(/^https?:\/\//, '').replace(/\/+$/, '')}`,
+      ),
+      cmd,
+    );
     results.calls.push({ call: `pqboard.Post (${c.name}, stubbed)`, refused: t.trim().slice(0, 160) });
   }
   // The node does not answer: nothing is signed.
@@ -531,10 +537,10 @@ test('council and admin: live read-only state; walkthroughs run in the simulator
     .waitFor({ timeout: SIGN_TIMEOUT });
   assert.equal(relays.length, before, 'the walkthroughs sent nothing to the relayer');
   // The chain's pqconfig is untouched.
-  assert.match(
-    await abci('vm/qeval', `${env.VITE_REALM_PQCONFIG}.Message()`),
-    /Set by the demo admin's post-quantum key/,
-  );
+  const onChain = await abci('vm/qeval', `${env.VITE_REALM_PQCONFIG}.Message()`);
+  assert.doesNotMatch(onChain, /set in the walkthrough/);
+  // The local stack seeds this message; a public deployment has whatever its admin last set.
+  if (LOCAL) assert.match(onChain, /Set by the demo admin's post-quantum key/);
   await ctx.close();
 });
 

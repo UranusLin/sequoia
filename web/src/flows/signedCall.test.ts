@@ -201,7 +201,7 @@ describe('board cooldown, checked before signing a post', () => {
     await expect(checkPostCooldown(chain, R, id)).resolves.toBeUndefined();
   });
 
-  it('compares NextPostAt with the height the post would execute at, for either kind of client', async () => {
+  it('compares NextPostAt with the height the client reports, as the relayer simulation does', async () => {
     // pqboard.Post refuses when runtime.ChainHeight() < NextPostAt(id), at the height it executes at.
     const next = 20;
     const at = (kind: 'mock' | 'rpc', height: number) =>
@@ -211,13 +211,13 @@ describe('board cooldown, checked before signing a post', () => {
         height: async () => height,
         eval: async () => `(${next} int64)`,
       }) as unknown as MockChain;
-    // The simulator executes the next call at height() itself.
     await expect(checkPostCooldown(at('mock', 19), R, 'pq1x')).rejects.toThrow(/cooldown/);
     await expect(checkPostCooldown(at('mock', 20), R, 'pq1x')).resolves.toBeUndefined();
-    // A node reports its latest committed block; a call sent now executes in the next one, at the earliest.
-    await expect(checkPostCooldown(at('rpc', 18), R, 'pq1x')).rejects.toThrow(
-      /may post again at height 20 \(the chain is at height 18\)/,
+    // A node's simulation (which the relayer runs before broadcasting) executes at the latest
+    // committed height: at 19 it would still refuse, so the page does too.
+    await expect(checkPostCooldown(at('rpc', 19), R, 'pq1x')).rejects.toThrow(
+      /may post again at height 20 \(the chain is at height 19\)/,
     );
-    await expect(checkPostCooldown(at('rpc', 19), R, 'pq1x')).resolves.toBeUndefined();
+    await expect(checkPostCooldown(at('rpc', 20), R, 'pq1x')).resolves.toBeUndefined();
   });
 });
