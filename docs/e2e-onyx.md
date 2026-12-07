@@ -120,4 +120,25 @@ Simulated refusals cost nothing.
 - Every transaction was submitted by the deployer account directly, none through the relayer.
 - The script's timeout handling has not been run on chain. It records an RPC timeout as `timeout`.
 - Flow 3's resume was exercised: run 3 found the pending offer and did not send it again.
-- A full run of all three flows in one invocation has not been done after the fixes.
+
+## Second run: all three flows in one invocation
+
+After the fixes above, the script was run once more, all three flows in one invocation, on 2026-12-07 UTC
+(heights 1695896 to 1695932): **PASS 38, FAIL 0**, exit status 0, with the fixed re-verification check
+of flow 1 run in place. The deployer's balance went from 73,016,996 to 68,052,396 ugnot (4,964,600 spent).
+A new throwaway identity was registered, rotated and revoked; council 0 passed a second proposal; the admin
+went A to B and back to A. Successful transactions of this run (the refusals are in the run's `calls.tsv`):
+
+| step | tx hash | height | gas used |
+|---|---|---|---|
+| 1.1-register | `xhEZTMINqjmkE26SY3fSSztzrPNLt50CMrl78VuTfeg=` | 1695896 | 53,304,851 |
+| 1.3-rotate | `vt1bqCdKoMaJo5QT232XDbvYNYi66llHNLq4xZaMwcs=` | 1695899 | 94,212,538 |
+| 1.5-post-k2 | `qCwRMuviIs+wIX3NmWM/Z16OUvHShBif0R11l4wCqrU=` | 1695903 | 59,518,758 |
+| 1.7-revoke | `u8n3ewwdNXCUeua9kSd3Bfm1yfqbVfojObYz6uIYZ0g=` | 1695907 | 50,647,856 |
+| 2.1-propose | `27kCOjqrPGOdRARtCDJJJ3PWqcMoUSGy1P4FkSvS09I=` | 1695913 | 58,891,263 |
+| 2.2-approve | `ppHH2pn97atd2oCpC7jv0O5EkXtG9b5qx0n2xkLiN/E=` | 1695915 | 57,730,173 |
+| 3.1-offer-a-to-b | `cHkzNoaK7LxRB7z5cVf9N5X4Slc13ZfZTWWvqf0m50Q=` | 1695920 | 55,131,533 |
+| 3.3-accept-b | `6zcmXmM/d4YM0J3Wp3AnyTLwY5093BrEb/FAfmTLE9U=` | 1695924 | 55,356,437 |
+| 3.5-set-b | `hnzFFXA0kYux0oPUaJ3UsElKsUy47T34JphOxf3x6Ik=` | 1695928 | 57,219,598 |
+| 3.6-offer-b-to-a | `KrcSNfmi+eyLRoA6W3YCoCYa3P6D+jaWpnYvJLDvyyU=` | 1695930 | 57,761,434 |
+| 3.7-accept-a | `n5fGUud2rBkZ+MtNo268qgVS51W5arI8gePolOnoRBE=` | 1695932 | 57,245,367 |
