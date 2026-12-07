@@ -26,6 +26,13 @@ const RPC = env.VITE_GNO_RPC_URL;
 const RELAYER = env.VITE_RELAYER_URL;
 const BOARD = env.VITE_REALM_PQBOARD;
 const SIGN_TIMEOUT = 90_000;
+// The only hosts the page may talk to: itself and the three configured services.
+const KNOWN_HOSTS = new Set(
+  ['127.0.0.1', 'localhost', new URL(BASE).hostname, new URL(RPC).hostname, new URL(RELAYER).hostname].concat(
+    env.VITE_DEMO_FUNDER_URL ? [new URL(env.VITE_DEMO_FUNDER_URL).hostname] : [],
+  ),
+);
+const LOCAL = ['127.0.0.1', 'localhost'].includes(new URL(BASE).hostname);
 
 const FUNDER = env.VITE_DEMO_FUNDER_URL;
 const VAULT = env.VITE_REALM_PQVAULT;
@@ -71,7 +78,7 @@ async function newPage() {
   const order = [];
   page.on('request', (r) => {
     const u = new URL(r.url());
-    if (!['127.0.0.1', 'localhost'].includes(u.hostname) && !['data:', 'blob:'].includes(u.protocol))
+    if (!KNOWN_HOSTS.has(u.hostname) && !['data:', 'blob:'].includes(u.protocol))
       offsite.push(r.url());
     if (u.pathname === '/v1/relay' && r.method() === 'POST') relays.push(r);
     if (u.pathname === '/v1/challenge' && u.origin === new URL(RELAYER).origin) {
@@ -244,6 +251,8 @@ test('vault: the demo funder deposits once (proof of work), then a signed withdr
   });
   assert.equal(await abci('vm/qeval', `${VAULT}.BalanceOf("${id}")`), '(1000000 int64)');
   // Once per identity: the funder refuses the same identity again (asked directly).
+  // A public funder's per-client limit (2 a minute) would answer 429 first: wait it out.
+  if (!LOCAL) await new Promise((r) => setTimeout(r, 61_000));
   const again = await fetch(`${FUNDER}/v1/fund`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

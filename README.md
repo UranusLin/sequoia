@@ -5,7 +5,12 @@ both. Sequoia gives realms a second authority they can require: an **SLH-DSA** (
 *pqid identity*, verified on chain in pure Gno. An identity is either bound to an address or **standalone**:
 a key with no account at all, whose transactions anyone (a relayer) can submit.
 
-**Nothing here is audited.** Nothing has been deployed to a public network.
+**Nothing here is audited.** It runs on the Onyx testnet (`onyx-1`), testnet only:
+
+- Site: https://sequoia-pq.vercel.app (make a key in the browser, register, post, attest, withdraw)
+- Registry: `gno.land/r/g1y0pgzt825nwc95prvkn4plmmcx6uzh9kj09aj4/pqid`; every path, transaction hash and
+  gas figure of the deployment is in [deployments/onyx-1.json](deployments/onyx-1.json)
+- Relayer: https://sequoia-relay.45-32-56-151.sslip.io/v1/health
 
 | Path | What |
 |---|---|
@@ -194,9 +199,9 @@ the identity.
 `tools/deploy.sh <chain-id> <rpc-url> <key-name>` deploys the packages, demo identities, `pqconfig.Init` and
 a demo council under the deployer's address namespace (`gno.land/{p,r}/<g1 address>/...`, which needs no
 registration), waits while a chain's package approver has a package parked, resumes where it stopped, and
-writes `deployments/<chain-id>.json`. Proven on local `gnoland` nodes only (one that parks packages); a
-first deploy cost 31.3 GNOT there, almost all storage deposit, and the Onyx estimate is about 31 GNOT
-(56 GNOT must be on the account). Commands for Onyx, the services behind an existing reverse proxy, the
+writes `deployments/<chain-id>.json`. Run against Onyx on 2026-12-07: all eight packages were parked and then
+enabled by the approver within minutes each, and the deploy cost about 31 GNOT, almost all storage deposit
+(the script wants 56 GNOT on the account before it starts). Commands for Onyx, the services behind an existing reverse proxy, the
 website build and the smoke test: [docs/deploy.md](docs/deploy.md). `tools/rename-ns.sh <namespace>`
 rewrites module paths by hand (the deploy script runs it in a scratch copy). Deploy `r/pqconfig` from the
 account that will choose its first admin: only that account may call `Init(<pqid ID>)`, once.
