@@ -57,14 +57,17 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
     if (current.current === id) setReg({ id, status, error });
   }, []);
   /**
-   * Reads pqid.Status(id). A read that fails or times out is 'failed', never 'none'. A quiet read keeps
-   * what is shown until it answers, and keeps it if it fails.
+   * Reads pqid.Status(id). A read that fails or times out is 'failed', never 'none'. A quiet read (after a
+   * refused Register) only ever marks the key registered: it keeps what is shown otherwise, so a slow answer
+   * cannot undo a Register that succeeded meanwhile.
    */
   const read = useCallback(
     (id: string, quiet: boolean) => {
       if (!quiet) settle(id, 'unknown');
       readRegistryStatus(client, config.realms.pqid, id).then(
-        (st) => settle(id, st),
+        (st) => {
+          if (!quiet || st === 'active') settle(id, st);
+        },
         (e: Error) => {
           if (!quiet) settle(id, 'failed', e.message);
         },
