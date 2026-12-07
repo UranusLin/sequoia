@@ -1,16 +1,49 @@
 # Sequoia: post-quantum authorisation for Gno.land realms
 
-A Gno.land account is controlled by a secp256k1 or ed25519 key, and a large quantum computer would break
-both. Sequoia gives realms a second authority they can require: an **SLH-DSA** (FIPS 205) key held by a
-*pqid identity*, verified on chain in pure Gno. An identity is either bound to an address or **standalone**:
-a key with no account at all, whose transactions anyone (a relayer) can submit.
+**Try it: https://sequoia-pq.vercel.app** (one click makes a key in your browser, registers it and posts
+on the Onyx testnet; no wallet, no account, about 20 seconds).
 
-**Nothing here is audited.** It runs on the Onyx testnet (`onyx-1`), testnet only:
+## The problem
 
-- Site: https://sequoia-pq.vercel.app (make a key in the browser, register, post, attest, withdraw)
-- Registry: `gno.land/r/g1y0pgzt825nwc95prvkn4plmmcx6uzh9kj09aj4/pqid`; every path, transaction hash and
-  gas figure of the deployment is in [deployments/onyx-1.json](deployments/onyx-1.json)
-- Relayer: https://sequoia-relay.45-32-56-151.sslip.io/v1/health
+A Gno.land account is controlled by a secp256k1 or ed25519 key. A large quantum computer breaks both, and
+an account has no way to move to another kind of key. A realm that guards something for years (a treasury,
+an admin role, a record that must stay attributable) has nothing stronger to ask for.
+
+## What Sequoia adds
+
+A second authority that any realm can require, with one call:
+
+```go
+pqid.Authorize(cross(cur), id, deadline, payload, sig)   // panics unless id's post-quantum key signed this
+```
+
+- **`p/slhdsa`** verifies SLH-DSA signatures (FIPS 205, the hash-based NIST standard) in pure Gno. No new
+  native function, no change to the chain: it runs on Onyx as it is today.
+- **`r/pqid`** is a registry of post-quantum identities with rotation, permanent revocation, key history and
+  replay protection. An identity can be bound to an address or be **standalone**: a key with no account at
+  all, whose signed actions anyone can submit (a relayer pays the gas).
+- **Five small realms** show it in use: a vault, a notary, a message board, an M-of-N council and a
+  reusable admin role ([use it in your realm](#use-it-in-your-realm)).
+
+## Is it real
+
+| | |
+|---|---|
+| Cost of one authorised call on Onyx | 52-58 M gas, about 0.06 GNOT in fees at Onyx's gas price, plus a refundable storage deposit; a key rotation (two signatures) 96 M ([record](docs/e2e-onyx.md)) |
+| Signature / public key | 7,856 bytes / 32 bytes (SLH-DSA-SHA2-128s) |
+| Agreement with other implementations | all 28 + 28 NIST ACVP sample vectors for 128s and 128f; signatures from CIRCL (Go) and noble (JS) are accepted |
+| On Onyx | every flow has run there: register, post, attest, withdraw, rotate, revoke, council proposal and approval, admin handover, and the refusals of each ([record](docs/e2e-onyx.md), [deployment](deployments/onyx-1.json)) |
+| Tests | 9 Gno packages, a relayer and a signing tool in Go, a website; 114 mutants of the security checks, each killed by a test |
+| Review | four rounds of independent review, findings and fixes listed [below](#review-history) |
+
+A call like this costs about fifty times an ordinary one, so it is meant for rare, high-value authorisations (moving a treasury,
+changing an admin, attesting a document), not for every transaction. **Nothing here is audited, and it is
+on a testnet only.** What is not covered is in [Limits and open risks](#limits-and-open-risks).
+
+Registry on Onyx: `gno.land/r/g1y0pgzt825nwc95prvkn4plmmcx6uzh9kj09aj4/pqid`. Relayer:
+https://sequoia-relay.45-32-56-151.sslip.io/v1/health
+
+## What is in the repository
 
 | Path | What |
 |---|---|
