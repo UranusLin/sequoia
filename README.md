@@ -36,7 +36,7 @@ pqid.Authorize(cross(cur), id, deadline, payload, sig)   // panics unless id's p
 | Tests | 9 Gno packages, a relayer and a signing tool in Go, a website; 114 mutants of the security checks, each killed by a test |
 | Review | four rounds of independent review, findings and fixes listed [below](#review-history) |
 
-A call like this costs about fifty times an ordinary one, so it is meant for rare, high-value authorisations (moving a treasury,
+A call like this costs about seven times one without a signature (`pqvault.Deposit` is 8 M gas), so it is meant for rare, high-value authorisations (moving a treasury,
 changing an admin, attesting a document), not for every transaction. **Nothing here is audited, and it is
 on a testnet only.** What is not covered is in [Limits and open risks](#limits-and-open-risks).
 
