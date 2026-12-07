@@ -323,7 +323,10 @@ test('a tampered signature is refused in the relayer simulation; no gas is spent
   assert.match(t, /Refused by the realm/);
   assert.match(
     t,
-    /nothing was submitted and no gas was paid: pqid: invalid signature for gno\.land\/r\/slhgno\/pqboard/,
+    new RegExp(
+      'nothing was submitted and no gas was paid: pqid: invalid signature for ' +
+        BOARD.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'),
+    ),
   );
   const simulated = Number(/\(([\d,]+) gas simulated\)/.exec(t)?.[1].replace(/,/g, ''));
   assert.ok(simulated > 40_000_000, `simulated gas ${simulated}`);
@@ -500,7 +503,11 @@ test('council and admin: live read-only state; walkthroughs run in the simulator
   const live = page.locator('#council .readout');
   await live.locator('tbody tr').first().waitFor();
   assert.match(await live.textContent(), /Council 0.*read-only, from the realm.*Threshold 2 of 2/);
-  assert.match(await live.textContent(), /1 of 2, open.*2 of 2, passed at height/);
+  // The local stack seeds one open and one passed proposal; a public deployment has whatever was run there.
+  assert.match(
+    await live.textContent(),
+    LOCAL ? /1 of 2, open.*2 of 2, passed at height/ : /2 of 2, passed at height/,
+  );
   const admin = page.locator('#admin .readout');
   await admin.locator('.specimen').waitFor();
   assert.equal(

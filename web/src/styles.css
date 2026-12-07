@@ -150,6 +150,8 @@ code {
   text-transform: uppercase;
   color: var(--ink-soft);
   margin: 0 0 0.6rem;
+  /* a realm path under an address namespace is one long word */
+  overflow-wrap: anywhere;
 }
 
 .skip {
