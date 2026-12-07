@@ -59,12 +59,45 @@ function PlateNav() {
     if (!box || !a || box.scrollWidth <= box.clientWidth) return;
     box.scrollTo({ left: a.offsetLeft - (box.clientWidth - a.offsetWidth) / 2 });
   }, [current]);
+  // Plates above the target load chain data and change height while the window is still travelling,
+  // which leaves the target short of its place. For a few seconds after a jump, put it back whenever
+  // the page's height changes, unless the reader has started scrolling on their own.
+  const settle = useRef<() => void>(undefined);
+  useEffect(() => () => settle.current?.(), []);
+  const jump = (id: string) => {
+    settle.current?.();
+    const el = document.getElementById(id);
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const instant = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const place = () => el.scrollIntoView({ behavior: instant ? 'auto' : 'smooth', block: 'start' });
+    const ro = new ResizeObserver(place);
+    const stop = () => {
+      ro.disconnect();
+      clearTimeout(timer);
+      for (const ev of ['wheel', 'touchstart', 'keydown', 'pointerdown'])
+        window.removeEventListener(ev, stop);
+      settle.current = undefined;
+    };
+    const timer = setTimeout(stop, 4000);
+    // Not at once: the click that started this jump is itself a pointer event.
+    setTimeout(() => {
+      if (settle.current !== stop) return;
+      for (const ev of ['wheel', 'touchstart', 'keydown', 'pointerdown'])
+        window.addEventListener(ev, stop, { passive: true, once: true });
+    }, 50);
+    settle.current = stop;
+    ro.observe(document.body);
+  };
   return (
     <nav className="plates" aria-label="Plates">
       <ol ref={list}>
         {nav.map(([n, id, name]) => (
           <li key={id}>
-            <a href={`#${id}`} aria-current={current === id ? 'location' : undefined}>
+            <a
+              href={`#${id}`}
+              aria-current={current === id ? 'location' : undefined}
+              onClick={() => jump(id)}
+            >
               <span className="mono">{n}</span> {name}
             </a>
           </li>
@@ -109,8 +142,8 @@ export function App() {
       </main>
       <footer className="colophon">
         <p>
-          Sequoia · a Gno.land hackathon entry · not audited · testnet only (Onyx). Set in
-          Gloock, Schibsted Grotesk and Martian Mono, served from this site.
+          Sequoia · a Gno.land hackathon entry · not audited · testnet only (Onyx). Set in Gloock, Schibsted
+          Grotesk and Martian Mono, served from this site.
         </p>
       </footer>
     </IdentityProvider>
