@@ -165,18 +165,7 @@ code {
   grid-template-columns: auto 1fr;
   align-items: baseline;
   gap: 0.25rem 1.5rem;
-  padding: 1.1rem var(--pad) 0;
-  border-bottom: 1px solid var(--ink);
-  position: relative;
-}
-.masthead::after {
-  /* double rule, like a printed plate border */
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -4px;
-  border-bottom: 1px solid var(--rule-strong);
+  padding: 1.1rem var(--pad) 0.7rem;
 }
 .wordmark {
   font-family: var(--display);
@@ -202,22 +191,32 @@ code {
 .netstate-preview {
   border-left-color: var(--bark);
 }
-.masthead nav {
-  grid-column: 1 / -1;
+.plates {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  padding: 0 var(--pad);
+  background: var(--paper);
+  border-bottom: 1px solid var(--ink);
+  box-shadow: 0 4px 0 -3px var(--rule-strong);
   overflow-x: auto;
   scrollbar-width: none;
+  scroll-behavior: smooth;
 }
-.masthead nav ol {
+.plates::-webkit-scrollbar {
+  display: none;
+}
+.plates ol {
   display: flex;
   gap: 0;
   list-style: none;
-  margin: 0.7rem 0 0;
+  margin: 0;
   padding: 0;
 }
-.masthead nav li + li {
+.plates li + li {
   border-left: 1px solid var(--rule);
 }
-.masthead nav a {
+.plates a {
   display: block;
   padding: 0.45rem 0.8rem 0.6rem;
   white-space: nowrap;
@@ -225,16 +224,20 @@ code {
   color: var(--ink);
   text-decoration: none;
 }
-.masthead nav li:first-child a {
+.plates li:first-child a {
   padding-left: 0;
 }
-.masthead nav a .mono {
+.plates a .mono {
   font-size: 0.64rem;
   color: var(--bark);
   margin-right: 0.2rem;
 }
-.masthead nav a:hover {
+.plates a:hover {
   text-decoration: underline;
+}
+.plates a[aria-current] {
+  box-shadow: inset 0 -3px 0 var(--bark);
+  font-weight: 700;
 }
 
 main {
@@ -545,7 +548,7 @@ details[open] > summary::before {
 .plate {
   padding: clamp(2.5rem, 6vw, 4.5rem) 0;
   border-bottom: 1px solid var(--rule);
-  scroll-margin-top: 1rem;
+  scroll-margin-top: 3.2rem;
 }
 .plate-head {
   display: grid;
@@ -1105,7 +1108,13 @@ input[type='checkbox'] {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
+  gap: 0.8rem;
   border-bottom: 1px solid var(--ink);
+}
+.board-head .label {
+  /* the realm path is one long word under an address namespace */
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .posts {
   list-style: none;
@@ -1514,9 +1523,6 @@ table.data td.mono {
   }
   .netstate-live .long {
     display: none;
-  }
-  .masthead nav ol {
-    margin-top: 0.4rem;
   }
   /* The whole cross-section in the first viewport (390x844). */
   .hero {

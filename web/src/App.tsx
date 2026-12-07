@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { isPreview } from './chain';
 import { LiveStatus } from './components/LiveStatus';
 import { IdentityProvider } from './state/identity';
@@ -21,6 +22,58 @@ const nav: [string, string, string][] = [
   ['X', 'limits', 'Limits'],
 ];
 
+// The plate index stays at the top of the window while the page scrolls and marks the plate in view.
+function PlateNav() {
+  const [current, setCurrent] = useState('top');
+  const list = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    const els = nav.map(([, id]) => document.getElementById(id)).filter((e): e is HTMLElement => !!e);
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      // The plate whose top edge last passed a line a third of the way down the window.
+      const line = window.innerHeight / 3;
+      let id = els[0]?.id ?? 'top';
+      for (const el of els) if (el.getBoundingClientRect().top <= line) id = el.id;
+      // At the very end of the page the last plate may be too short to reach the line.
+      if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2)
+        id = els[els.length - 1]?.id ?? id;
+      setCurrent(id);
+    };
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+    update();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, []);
+  // On a narrow window the index scrolls sideways: keep the current plate's entry in view.
+  useEffect(() => {
+    const box = list.current?.parentElement;
+    const a = list.current?.querySelector<HTMLElement>('[aria-current]');
+    if (!box || !a || box.scrollWidth <= box.clientWidth) return;
+    box.scrollTo({ left: a.offsetLeft - (box.clientWidth - a.offsetWidth) / 2 });
+  }, [current]);
+  return (
+    <nav className="plates" aria-label="Plates">
+      <ol ref={list}>
+        {nav.map(([n, id, name]) => (
+          <li key={id}>
+            <a href={`#${id}`} aria-current={current === id ? 'location' : undefined}>
+              <span className="mono">{n}</span> {name}
+            </a>
+          </li>
+        ))}
+      </ol>
+    </nav>
+  );
+}
+
 export function App() {
   return (
     <IdentityProvider>
@@ -40,18 +93,8 @@ export function App() {
         ) : (
           <LiveStatus />
         )}
-        <nav aria-label="Plates">
-          <ol>
-            {nav.map(([n, id, name]) => (
-              <li key={id}>
-                <a href={`#${id}`}>
-                  <span className="mono">{n}</span> {name}
-                </a>
-              </li>
-            ))}
-          </ol>
-        </nav>
       </header>
+      <PlateNav />
       <main id="main">
         <Hero />
         <HowItWorks />
