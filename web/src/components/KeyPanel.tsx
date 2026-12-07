@@ -13,7 +13,11 @@ import { toB64, toHex } from '../lib/bytes';
 import { goString } from '../lib/message';
 import { evalString } from '../chain/types';
 
-export function KeyPanel() {
+/**
+ * `auto`: the quick run on the Board plate is in its register stage; register as soon as there is a
+ * key, and tell the plate (`onAutoStop`) if that fails so it stops waiting.
+ */
+export function KeyPanel({ auto = false, onAutoStop }: { auto?: boolean; onAutoStop?: () => void }) {
   const { ident, generating, generate, registered, setRegistered, signer, seal, unlock, forget } =
     useIdentity();
   const reg = useSignedCall();
@@ -46,6 +50,25 @@ export function KeyPanel() {
     );
     if (r) setRegistered(true);
   }
+
+  const regStep = reg.state.step;
+  const autoFired = useRef<string | null>(null);
+  useEffect(() => {
+    if (!auto) {
+      autoFired.current = null;
+      return;
+    }
+    if (!ident || !signer || registered) return;
+    if (autoFired.current === ident.id) {
+      if (regStep === 'error') onAutoStop?.();
+      return;
+    }
+    if (regStep !== 'idle' && regStep !== 'done' && regStep !== 'error') return;
+    autoFired.current = ident.id;
+    void register();
+    // register reads the current ident and signer; this effect runs again when they change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auto, ident, signer, registered, regStep]);
 
   async function doSeal(download: boolean) {
     try {

@@ -78,8 +78,7 @@ async function newPage() {
   const order = [];
   page.on('request', (r) => {
     const u = new URL(r.url());
-    if (!KNOWN_HOSTS.has(u.hostname) && !['data:', 'blob:'].includes(u.protocol))
-      offsite.push(r.url());
+    if (!KNOWN_HOSTS.has(u.hostname) && !['data:', 'blob:'].includes(u.protocol)) offsite.push(r.url());
     if (u.pathname === '/v1/relay' && r.method() === 'POST') relays.push(r);
     if (u.pathname === '/v1/challenge' && u.origin === new URL(RELAYER).origin) {
       const at = { what: 'challenge' };

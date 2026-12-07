@@ -88,3 +88,24 @@ test('offline preview: every plate runs on the simulator and says so', async () 
   assert.deepEqual(csp, [], 'Content-Security-Policy violations');
   await ctx.close();
 });
+
+test('offline preview: the hero button runs key, register and post in one click', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => console.error('page error:', e.message));
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.locator('[data-testid=hero-quickrun]').click();
+  await page
+    .locator('.posts li.post-mine', { hasText: 'First post from a key with no account.' })
+    .waitFor({ timeout: SIGN });
+  assert.equal(await page.locator('.keypanel .ok').textContent(), 'registered');
+  // The run is over: the button is offered again, and a second click posts into the cooldown, not a second key.
+  const id = await page.locator('.keypanel .specimen dd').first().textContent();
+  assert.equal(await page.locator('[data-testid=quickrun]').textContent(), 'Do all three for me');
+  assert.ok(await page.locator('[data-testid=quickrun]').isEnabled());
+  await page.locator('[data-testid=quickrun]').click();
+  await page.locator('.compose ~ .flow .flow-error').waitFor({ timeout: SIGN });
+  assert.equal(await page.locator('.keypanel .specimen dd').first().textContent(), id);
+  await page.screenshot({ path: 'test-results/quickrun-mobile.png' });
+  await ctx.close();
+});

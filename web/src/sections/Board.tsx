@@ -30,7 +30,9 @@ const gno = `func Post(cur realm, id string, text string, deadline int64, sig []
 func PostMessage(n int) string { ... pqid.AuthorizedMessage(selfPath, p.id, p.epoch, p.nonce, p.deadline, "post|"+p.text) }`;
 
 export function Board() {
-  const { ident, registered, signer, lastSignMs } = useIdentity();
+  const { ident, registered, signer, lastSignMs, generate, generating } = useIdentity();
+  // The quick run: 'register' until the key is registered (KeyPanel does it), then 'post'.
+  const [auto, setAuto] = useState<'off' | 'register' | 'post'>('off');
   const post = useSignedCall();
   const [text, setText] = useState('First post from a key with no account.');
   const [rows, setRows] = useState<BoardRow[]>([]);
@@ -60,6 +62,42 @@ export function Board() {
       window.dispatchEvent(new Event('sequoia:board-changed'));
     }
   }
+
+  const postStep = post.state.step;
+  const postBusy = !['idle', 'done', 'error'].includes(postStep);
+  const quickRun = useCallback(async () => {
+    if (auto !== 'off' || generating || postBusy) return;
+    post.reset();
+    setAuto(registered ? 'post' : 'register');
+    if (!ident) {
+      try {
+        await generate();
+      } catch {
+        setAuto('off');
+      }
+    }
+  }, [auto, generating, postBusy, post, registered, ident, generate]);
+  useEffect(() => {
+    const h = () => void quickRun();
+    window.addEventListener('sequoia:quickrun', h);
+    return () => window.removeEventListener('sequoia:quickrun', h);
+  }, [quickRun]);
+  useEffect(() => {
+    if (auto === 'off' || !registered || !signer || postStep !== 'idle') return;
+    void Promise.resolve()
+      .then(send)
+      .finally(() => setAuto('off'));
+    // send reads the current identity and text; this effect runs again when the stage changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auto, registered, signer, postStep]);
+  const autoNote =
+    auto === 'off'
+      ? ''
+      : !ident
+        ? 'Step 1 of 3: generating a key in a worker…'
+        : !registered
+          ? 'Step 2 of 3: registering the key. The log below shows each part.'
+          : 'Step 3 of 3: signing the post…';
 
   const res = post.state.result;
   const trace = useMemo(
@@ -123,7 +161,24 @@ export function Board() {
         <li>Register it</li>
         <li>Sign a post</li>
       </ol>
-      <KeyPanel />
+      <div className="quickrun">
+        <button
+          type="button"
+          className="btn btn-primary"
+          data-testid="quickrun"
+          onClick={() => void quickRun()}
+          disabled={auto !== 'off' || generating || postBusy}
+        >
+          {auto !== 'off' ? 'Running…' : 'Do all three for me'}
+        </button>
+        <span className="small" role="status">
+          {autoNote ||
+            (isPreview
+              ? 'About ten seconds, most of it two signatures. Or take the steps one at a time below.'
+              : 'About half a minute: a proof of work, two signatures, two blocks. Or take the steps one at a time below.')}
+        </span>
+      </div>
+      <KeyPanel auto={auto === 'register'} onAutoStop={() => setAuto('off')} />
 
       <div className={`compose ${!registered ? 'is-disabled' : ''}`}>
         <label className="field">

@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { isPreview } from '../chain';
 import fixtures from '../fixtures/realm-fixtures.json';
 import { fromB64, utf8 } from '../lib/bytes';
 import { PQID_CONTEXT } from '../lib/message';
@@ -33,6 +34,22 @@ export function Hero() {
           post-quantum identities; other realms make one call, <code>pqid.Authorize</code>, and it panics
           unless the identity's key signed exactly this request for exactly that realm. The key needs no
           account: anyone can relay its signed actions.
+        </p>
+        <p className="hero-cta">
+          <a
+            className="btn btn-primary"
+            href="#board"
+            data-testid="hero-quickrun"
+            onClick={() => window.dispatchEvent(new Event('sequoia:quickrun'))}
+          >
+            Try it now, no wallet
+          </a>
+          <span className="small">
+            One click makes a key in this tab, registers it and posts to a board realm
+            {isPreview
+              ? ' (simulated in this offline preview).'
+              : ' on the Onyx testnet. About half a minute.'}
+          </span>
         </p>
         <dl className="facts">
           <div>
