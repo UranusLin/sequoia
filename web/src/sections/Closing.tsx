@@ -70,7 +70,7 @@ const limits: [string, string][] = [
   ],
   [
     'Testnet only',
-    'Tested with gno test, gnodev and a local gnoland node; running on the Onyx testnet since 2026-12-07, where only registration, the board, the notary and the vault have been exercised. Only SLH-DSA-SHA2-128s and -128f: the 192- and 256-bit sets need SHA-512, which Gno lacks.',
+    'Tested with gno test, gnodev and a local gnoland node; running on the Onyx testnet since 2026-12-07, where registration, the board, the notary and the vault have been exercised, plus one scripted run each of key rotation, revocation, a council proposal and an admin handover. Only SLH-DSA-SHA2-128s and -128f: the 192- and 256-bit sets need SHA-512, which Gno lacks.',
   ],
   [
     'This site',

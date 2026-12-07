@@ -29,6 +29,7 @@ a key with no account at all, whose transactions anyone (a relayer) can submit.
 | `tools/deploy.sh` | deploy everything to a network from a gnokey key: address namespace, dependency order, waits for parked packages, idempotent, `--dry-run` ([docs](docs/deploy.md)) |
 | `tools/e2e/deploy-inert.sh` | `deploy.sh` against a local gnoland that parks packages for an approver, with a scripted approver |
 | `tools/smoke.sh` | post-deploy check: register and post through the relayer, `pqsign verify` |
+| `tools/e2e/onyx-flows.sh` | on a deployed network: rotation and revocation, the demo council, the pqconfig admin handover ([record](docs/e2e-onyx.md)) |
 | `tools/e2e/deploy-cost.sh` | `addpkg` gas and storage of every package on a plain gnoland node |
 | `relayer/` | Go HTTP service that submits allowlisted pre-signed calls and pays the gas, with proof of work for `Register`; `relayer/cmd/funder`, the demo funder ([docs](docs/relayer.md)) |
 | `tools/e2e/relayer-e2e.sh` | end-to-end run of the relayer on gnodev |
@@ -515,9 +516,15 @@ Four independent reviews have read the code. Details and the test for each chang
 - **Admin offers expire** after 28,800 blocks and die with a rotation or revocation of the offering admin;
   the admin must offer again.
 - **Static Render gas text**: the pqid Render page quotes measured figures; they are not live.
-- **Little time on a public network.** Deployed to Onyx on 2026-12-07; there, only the smoke test (register
-  and post through the relayer) and the site's board, notary and vault flows have been run. Rotate, revoke,
-  the council and the admin handover were exercised with `gno test`, gnodev and a local gnoland node only.
+- **Little time on a public network.** Deployed to Onyx on 2026-12-07. Run there:
+  - the smoke test (register and post through the relayer);
+  - the site's board, notary and vault flows;
+  - one run of `tools/e2e/onyx-flows.sh` ([record](docs/e2e-onyx.md)): rotation and revocation of a throwaway
+    identity, a proposal passed by the 2-of-2 demo council, and the `r/pqconfig` admin handover A → B → A,
+    each with its refusals.
+
+  That is one run of each flow, and the deployer account submitted those calls directly, not through the
+  relayer.
 - **Size.** `r/pqcouncil` is 414 lines of non-test code including Render, more than the other example
   realms (136-297).
 
