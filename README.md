@@ -3,6 +3,8 @@
 **Try it: https://sequoia-pq.vercel.app** (one click makes a key in your browser, registers it and posts
 on the Onyx testnet; no wallet, no account, about 20 seconds).
 
+**Demo video (2:25): https://youtu.be/cCtMxOpWBNA**
+
 ## The problem
 
 A Gno.land account is controlled by a secp256k1 or ed25519 key. A large quantum computer breaks both, and
