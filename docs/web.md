@@ -243,9 +243,10 @@ Content-Security-Policy violation in any test's console fails the run.
 
 1. **Board**: generate, register, sign, post; the post appears marked as yours with the relayer's height; the
    realm's own Render page (queried by the test) has the row with the 13+6 abbreviation; the flow log shows
-   window 28,800 and epoch 0; a second post right away is refused by the page before signing, with the
-   realm's cooldown message, and the page names the height; the post is re-verified from the chain on the Verify plate (Valid,
-   noble valid) through `PostMessage` and `KeyAt`. No request leaves localhost.
+   window 28,800 and epoch 0; a second post right away is refused by the page before signing (nothing
+   reaches the relayer), with the realm's cooldown message, and the page names the height; the post is
+   re-verified from the chain on the Verify plate (Valid, noble valid) through `PostMessage` and `KeyAt`. No
+   request leaves localhost.
 2. **Vault**: the plate names the visitor's identity in full; "Fund my identity" solves the funder's proof of
    work and the deposit lands (`BalanceOf` = 1,000,000, read from the node by the test); asked again
    directly, the funder answers 409; a signed withdrawal of 250,000 through the relayer leaves 750,000 and
@@ -385,9 +386,10 @@ in one chunk, CSS 31.5 KB (7.1 KB gzip), the signing worker 23.0 KB; fonts self-
 
 - **Only the local stack was tested.** No public testnet, no static host, no TLS. The CSP is enforced in
   the e2e runs (as a `<meta>` plus `vite preview` sending `vercel.json`'s headers), not on Vercel.
-- **Error paths**: 422 ran against the real relayer (tampered signature, cooldown). 429, 413 and the
-  unreachable cases were rendered in the browser with stubbed responses; 502 and 504 are unit tests only; a
-  really killed relayer and node were checked once by hand.
+- **Error paths**: 422 ran against the real relayer (tampered signature; the cooldown too, before the page
+  began checking it before signing). 429, 413 and the unreachable cases were rendered in the browser with
+  stubbed responses; 502 and 504 are unit tests only; a really killed relayer and node were checked once by
+  hand.
 - **Re-verify after a rotation** works through `pqid.KeyAt` (shown on chain in the gnodev e2e, step 16b);
   the website's own live test re-verifies a post by an identity that never rotated (the site has no rotate
   flow).

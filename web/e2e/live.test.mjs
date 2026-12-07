@@ -196,6 +196,10 @@ test('board: key, register through the relayer, sign, post, read back from the r
   await mine.waitFor({ timeout: 15_000 });
   assert.equal((await mine.locator('.post-text').textContent()).trim(), text);
   assert.match(await mine.textContent(), new RegExp(`height ${r.height}\\b`));
+  // The page checked (before the second post, which replaces this log) the deadline window it read from the realm.
+  const detail = await page.locator('.compose ~ .flow .flow-detail').textContent();
+  assert.match(detail, /window 28,800/);
+  assert.match(detail, /epoch 0 · key [0-9a-f]{16}…/);
   // A second post right away: the page reads NextPostAt and refuses it before signing, and says when.
   await page.locator('.compose textarea').fill('a second post too soon');
   const relaysBeforeCooldown = relays.length;
@@ -216,10 +220,6 @@ test('board: key, register through the relayer, sign, post, read back from the r
   // And independently from the node.
   const md = await abci('vm/qrender', `${BOARD}:`);
   assert.ok(md.includes(`| ${r.height} | [${id.slice(0, 13)}...${id.slice(-6)}](`), 'row on the realm page');
-  // The page checked the deadline window it read from the realm.
-  const detail = await page.locator('.compose ~ .flow .flow-detail').textContent();
-  assert.match(detail, /window 28,800/);
-  assert.match(detail, /epoch 0 · key [0-9a-f]{16}…/);
   // Re-verify the post from the chain on the Verify plate.
   await page.locator('#verify').scrollIntoViewIfNeeded();
   await page.locator('.live-verify button.link').click();

@@ -213,6 +213,18 @@ for (const width of [390, 1280]) {
     const top = await topOf('vault');
     assert.ok(Math.abs(top - 51) <= 4, `vault plate at ${top}px`);
     assert.equal(await nav('vault').getAttribute('aria-current'), 'location');
+    // The hold: a plate above changes height while the window travels; the target is put back in place.
+    await nav('notary').click();
+    await page.waitForTimeout(150);
+    await page.evaluate(() => {
+      const d = document.createElement('div');
+      d.style.height = '400px';
+      document.getElementById('how').append(d);
+    });
+    await still(page);
+    await page.waitForTimeout(500);
+    const notary = await topOf('notary');
+    assert.ok(Math.abs(notary - 51) <= 4, `notary plate held at ${notary}px`);
     // A short plate near the end, which cannot reach the marking line: still the one marked.
     await nav('use').click();
     await page.waitForTimeout(2000);
